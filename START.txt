@@ -1,0 +1,36 @@
+MY FEED — QUICK START
+
+1. Install Python 3.10 or newer from python.org.
+   Enable Add Python to PATH during installation.
+
+2. Double-click start.bat.
+
+3. The first launch may take several minutes while the application
+   creates its local environment and installs the required libraries.
+
+4. Find the My Feed icon near the Windows clock and double-click it.
+
+5. If the website does not open automatically, open:
+   http://localhost:8000
+
+To stop the application, right-click its tray icon and select Quit.
+
+============================================================
+
+МОЯ ЛЕНТА — БЫСТРЫЙ ЗАПУСК
+
+1. Установите Python 3.10 или новее с сайта python.org.
+   Во время установки включите Add Python to PATH.
+
+2. Дважды нажмите start.bat.
+
+3. Первый запуск может занять несколько минут: программа создаст
+   локальное окружение и установит необходимые библиотеки.
+
+4. Найдите значок «Моя лента» возле часов Windows и дважды нажмите его.
+
+5. Если сайт не открылся автоматически, откройте:
+   http://localhost:8000
+
+Для остановки нажмите значок в трее правой кнопкой мыши
+и выберите «Завершить».
