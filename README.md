@@ -1,3 +1,5 @@
+![My Feed preview](preview.png)
+
 ## English
 
 My Feed is a local feed for public Telegram channels with posts, media, reactions, and comments. The interface supports English and Russian, as well as dark and light themes.
