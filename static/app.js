@@ -8,10 +8,10 @@ const state = {
   channels: [],
   channelIdsByUsername: new Map(),
   feeds: {
-    all: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, visited: false, autoLoadArmed: true },
-    new: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, visited: false, autoLoadArmed: true },
-    channel_favorites: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, visited: false, autoLoadArmed: true },
-    bookmarks: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, visited: false, autoLoadArmed: true },
+    all: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, excludedCount: 0, visited: false, autoLoadArmed: true },
+    new: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, excludedCount: 0, visited: false, autoLoadArmed: true },
+    channel_favorites: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, excludedCount: 0, visited: false, autoLoadArmed: true },
+    bookmarks: { posts: [], cursor: null, hasMore: true, loading: false, generation: 0, virtual: null, cacheKey: null, cacheReady: false, excludedCount: 0, visited: false, autoLoadArmed: true },
   },
 };
 
@@ -250,6 +250,7 @@ const moreMenuToggle = document.querySelector("#moreMenuToggle");
 const moreMenu = document.querySelector("#moreMenu");
 const moreMenuAuthTitle = document.querySelector("#moreMenuAuthTitle");
 const settingsToggle = document.querySelector("#settingsToggle");
+const settingsBanCount = document.querySelector("#settingsBanCount");
 const settingsMenu = document.querySelector("#settingsMenu");
 const settingsLanguageToggle = document.querySelector("#settingsLanguageToggle");
 const settingsThemeToggle = document.querySelector("#settingsThemeToggle");
@@ -513,7 +514,7 @@ function clearScopedFeedSource({ clearMediaFilters = false } = {}) {
 function normalizeBannedWords(value) {
   const words = [];
   const known = new Set();
-  for (const source of String(value || "").split(/[\s,;]+/)) {
+  for (const source of String(value || "").split(/[,;\r\n]+/)) {
     const word = source.trim().toLowerCase();
     if (!word || word.length > 80 || known.has(word)) continue;
     known.add(word);
@@ -599,7 +600,7 @@ async function syncSharedClientState() {
     const remoteWords = normalizeBannedWords(remote.banned_words);
     state.bannedWords = migrated
       ? remoteWords
-      : normalizeBannedWords([...state.bannedWords, ...remoteWords].join(" "));
+      : normalizeBannedWords([...state.bannedWords, ...remoteWords].join(","));
     commentHistoryRecords = mergeCommentHistoryRecords(
       commentHistoryRecords,
       remote.comment_history,
@@ -637,7 +638,7 @@ function appendFeedFilters(parameters) {
   }
   if (state.searchQuery) parameters.set("search", state.searchQuery);
   if (state.bannedWords.length) {
-    parameters.set("exclude_words", state.bannedWords.join(" "));
+    parameters.set("exclude_words", state.bannedWords.join(","));
   }
   if (state.selectedChannelId) parameters.set("include_ignored", "true");
 }
@@ -665,10 +666,37 @@ function persistFilterState() {
 }
 
 function updateWordBanControl() {
-  const count = state.bannedWords.length;
-  filterWordBanButton.classList.toggle("has-words", count > 0);
-  filterWordBanCount.textContent = count > 99 ? "99+" : String(count);
+  const wordCount = state.bannedWords.length;
+  const blockedCount = currentSettingsBanCount();
+  filterWordBanButton.classList.toggle("has-words", wordCount > 0);
+  filterWordBanCount.textContent = blockedCount > 999 ? "999+" : String(blockedCount);
+  filterWordBanCount.classList.toggle("hidden", blockedCount === 0);
+  updateSettingsBanCount();
+}
+
+function currentSettingsBanCount() {
+  const feed = POST_FEED_TABS.has(state.activeTab) ? state.feeds[state.activeTab] : null;
+  const matchesCurrentScope = Boolean(
+    feed?.cacheReady
+    && feed.cacheKey === currentFeedCacheKey(),
+  );
+  return state.bannedWords.length && matchesCurrentScope
+    ? Math.max(0, Number(feed.excludedCount) || 0)
+    : 0;
+}
+
+function updateSettingsBanCount() {
+  if (!settingsBanCount || !settingsToggle) return;
+  const count = currentSettingsBanCount();
+  filterWordBanCount.textContent = count > 999 ? "999+" : String(count);
   filterWordBanCount.classList.toggle("hidden", count === 0);
+  settingsBanCount.textContent = count > 999 ? "999+" : String(count);
+  settingsBanCount.classList.toggle("hidden", count === 0);
+  const label = count > 0
+    ? `Открыть настройки, скрыто постов: ${count}`
+    : "Открыть настройки";
+  settingsToggle.title = count > 0 ? `Настройки · скрыто ${count}` : "Настройки";
+  settingsToggle.setAttribute("aria-label", label);
 }
 
 function updateFilterResetControl(selectedCount) {
@@ -836,7 +864,7 @@ async function applyFilterSearch() {
 function openWordBanMenu() {
   closeFilterMenu();
   closeSettingsMenu();
-  filterBanWords.value = state.bannedWords.join(" ");
+  filterBanWords.value = state.bannedWords.join(", ");
   wordBanBackdrop.classList.remove("hidden");
   setTimeout(() => filterBanWords.focus(), 30);
 }
@@ -847,7 +875,7 @@ function closeWordBanMenu() {
 
 async function saveBannedWords() {
   state.bannedWords = normalizeBannedWords(filterBanWords.value);
-  filterBanWords.value = state.bannedWords.join(" ");
+  filterBanWords.value = state.bannedWords.join(", ");
   persistFilterState();
   persistSharedClientStateSoon();
   updateFilterButton();
@@ -1204,16 +1232,16 @@ function hydrateCustomEmojis(container) {
       const readyEvent = isVideo ? "loadeddata" : "load";
       media.addEventListener(readyEvent, () => {
         placeholder.replaceChildren(media);
-        placeholder.classList.remove("loading");
+        placeholder.classList.remove("loading", "reaction-emoji-loading");
         placeholder.classList.add("loaded");
       }, { once: true });
       media.addEventListener("error", () => {
-        placeholder.classList.remove("loading");
+        placeholder.classList.remove("loading", "reaction-emoji-loading");
       }, { once: true });
       media.src = source;
       if (isVideo) media.load();
     }).catch(() => {
-      placeholder.classList.remove("loading");
+      placeholder.classList.remove("loading", "reaction-emoji-loading");
       delete placeholder.dataset.emojiLoading;
     });
   }
@@ -1398,7 +1426,7 @@ function renderFormattedText(container, html, fallbackText, highlightQuery = "")
   }
 }
 
-function addLongPostExpander(textElement, post, insertionPoint = textElement) {
+function addLongPostExpander(textElement, post, mediaElement = null) {
   const text = String(post?.text || textElement.textContent || "").trim();
   const lineCount = text ? text.split(/\r?\n/).length : 0;
   // Only substantial essays are folded. Regular long captions stay whole.
@@ -1410,14 +1438,46 @@ function addLongPostExpander(textElement, post, insertionPoint = textElement) {
   button.className = "post-text-expand";
   button.setAttribute("aria-expanded", "false");
   button.textContent = "Развернуть";
-  textElement.classList.add("is-collapsed");
-  insertionPoint.insertAdjacentElement("afterend", button);
+  const card = textElement.closest(".post-card");
+  card?.classList.add("long-post-collapsed");
+  const content = document.createElement("div");
+  const mediaAboveText = post?.media_above_text !== false;
+  content.className = `long-post-content is-collapsed ${mediaAboveText ? "media-above-text" : "media-below-text"}`;
+  textElement.insertAdjacentElement("beforebegin", content);
+  const hasMedia = Boolean(mediaElement?.children.length);
+  const enforceMediaOrder = () => {
+    if (!mediaElement?.children.length) return;
+    if (mediaAboveText) {
+      content.append(mediaElement, textElement);
+    } else {
+      content.append(textElement, mediaElement);
+    }
+  };
+  if (hasMedia && mediaAboveText) content.append(mediaElement);
+  content.append(textElement);
+  if (hasMedia && !mediaAboveText) content.append(mediaElement);
+  content.insertAdjacentElement("afterend", button);
 
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    // Media can finish rendering asynchronously. Restore both its parent and
+    // Telegram's saved visual order on every toggle, not only during creation.
+    enforceMediaOrder();
+    content.classList.toggle("media-above-text", mediaAboveText);
+    content.classList.toggle("media-below-text", !mediaAboveText);
     expanded = !expanded;
-    textElement.classList.toggle("is-collapsed", !expanded);
+    content.classList.toggle("is-collapsed", !expanded);
+    card?.classList.toggle("long-post-collapsed", !expanded);
+    if (!expanded) {
+      content.querySelectorAll(".post-media video, .post-media audio")
+        .forEach((media) => {
+          if (media.classList.contains("round-video-media")) {
+            media.dispatchEvent(new Event("roundvideocancel"));
+          }
+          media.pause();
+        });
+    }
     button.setAttribute("aria-expanded", String(expanded));
     button.textContent = expanded ? "Свернуть" : "Развернуть";
   });
@@ -1591,15 +1651,23 @@ function fillReaction(element, value, prefix) {
     const emoji = document.createElement("span");
     emoji.className = `${prefix}-reaction-emoji`;
     if (parts.emojiId) {
-      emoji.classList.add("tg-custom-emoji");
+      emoji.classList.add("tg-custom-emoji", "reaction-emoji-loading");
       emoji.dataset.emojiId = parts.emojiId;
     }
     if (parts.emojiImage) {
       const image = document.createElement("img");
       image.className = "tg-standard-emoji";
-      image.src = parts.emojiImage;
       image.alt = emojiDisplayValue(parts.emoji);
       image.referrerPolicy = "no-referrer";
+      emoji.classList.add("reaction-emoji-loading");
+      image.addEventListener("load", () => {
+        emoji.classList.remove("reaction-emoji-loading");
+      }, { once: true });
+      image.addEventListener("error", () => {
+        image.replaceWith(document.createTextNode(emojiDisplayValue(parts.emoji)));
+        emoji.classList.remove("reaction-emoji-loading");
+      }, { once: true });
+      image.src = parts.emojiImage;
       emoji.append(image);
     } else {
       emoji.textContent = emojiDisplayValue(parts.emoji);
@@ -1936,6 +2004,29 @@ function loadDeferredMedia(element) {
   if (element.tagName === "VIDEO" || element.tagName === "AUDIO") element.load();
 }
 
+function loadNearbyDeferredMedia(container = document) {
+  const viewportHeight = window.visualViewport?.height || window.innerHeight;
+  container.querySelectorAll?.("[data-deferred-src]").forEach((element) => {
+    // Normal videos must still load only after Play. This fallback is for
+    // photos, posters and auto-playing GIF media whose observer may be
+    // throttled after a large virtual-scroll jump on mobile Chromium.
+    if (element.matches("video.video-preview")) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.bottom >= -700 && rect.top <= viewportHeight + 700) {
+      loadDeferredMedia(element);
+    }
+  });
+}
+
+let nearbyMediaFrame = null;
+function scheduleNearbyDeferredMedia() {
+  if (nearbyMediaFrame !== null) return;
+  nearbyMediaFrame = requestAnimationFrame(() => {
+    nearbyMediaFrame = null;
+    loadNearbyDeferredMedia(postList);
+  });
+}
+
 function deferMediaSource(element, source, poster = "") {
   element.dataset.deferredSrc = source;
   if (poster) element.dataset.deferredPoster = poster;
@@ -1955,7 +2046,13 @@ function deferMediaSource(element, source, poster = "") {
   mediaLoadObserver.observe(element);
 }
 
-function deferVideoUntilRequested(video, source, poster = "", posterFallback = "") {
+function deferVideoUntilRequested(
+  video,
+  source,
+  poster = "",
+  posterFallback = "",
+  refreshSource = null,
+) {
   // Keep only the poster in the feed. The video URL is assigned exclusively
   // after the user presses Play, so scrolling never starts a video request.
   video.dataset.deferredSrc = source;
@@ -1978,8 +2075,20 @@ function deferVideoUntilRequested(video, source, poster = "", posterFallback = "
   let nextCandidate = 0;
   let bestPosterRank = 0;
   let posterResolved = false;
+  let freshSourceRequested = false;
   const tryNextPoster = () => {
-    if (nextCandidate >= candidates.length) return;
+    if (nextCandidate >= candidates.length) {
+      if (!posterResolved && !freshSourceRequested && typeof refreshSource === "function") {
+        freshSourceRequested = true;
+        Promise.resolve(refreshSource()).then((freshItem) => {
+          if (!freshItem) return;
+          if (freshItem.url) video.dataset.deferredSrc = freshItem.url;
+          rememberCandidate(freshItem.poster, 4);
+          if (nextCandidate < candidates.length) tryNextPoster();
+        }).catch(() => {});
+      }
+      return;
+    }
     const candidate = candidates[nextCandidate++];
     const probe = new Image();
     probe.referrerPolicy = "no-referrer";
@@ -2004,6 +2113,53 @@ function deferVideoUntilRequested(video, source, poster = "", posterFallback = "
       if (!posterResolved) tryNextPoster();
     }, 450);
   }
+}
+
+const postMediaRefreshRequests = new Map();
+
+async function refreshPostMediaItem(post, mediaIndex, currentItem) {
+  if (!post?.id || !Number.isInteger(mediaIndex) || mediaIndex < 0) return null;
+  let request = postMediaRefreshRequests.get(Number(post.id));
+  if (!request) {
+    request = api(`/api/posts/${post.id}/refresh-media`, { method: "POST" })
+      .then((result) => result?.post || null);
+    postMediaRefreshRequests.set(Number(post.id), request);
+  }
+  const freshPost = await request;
+  const freshItem = freshPost?.media?.[mediaIndex];
+  if (!freshItem) return null;
+  if (currentItem && typeof currentItem === "object") Object.assign(currentItem, freshItem);
+  if (post.media?.[mediaIndex] && post.media[mediaIndex] !== currentItem) {
+    Object.assign(post.media[mediaIndex], freshItem);
+  }
+  return currentItem || freshItem;
+}
+
+function addFreshPostMediaFallback(element, post, item, mediaIndex, { poster = false } = {}) {
+  if (!element || !post?.id || !Number.isInteger(mediaIndex) || mediaIndex < 0) return;
+  element.addEventListener("error", () => {
+    if (element.dataset.freshMediaRequested === "true") return;
+    setTimeout(async () => {
+      const alreadyLoaded = element instanceof HTMLImageElement
+        ? element.naturalWidth > 0
+        : element.readyState >= HTMLMediaElement.HAVE_METADATA;
+      if (alreadyLoaded || !element.isConnected) return;
+      element.dataset.freshMediaRequested = "true";
+      try {
+        const freshItem = await refreshPostMediaItem(post, mediaIndex, item);
+        const freshSource = poster ? freshItem?.poster : freshItem?.url;
+        if (!freshSource || !element.isConnected) return;
+        delete element.dataset.telegramFallbackAttempted;
+        delete element.dataset.deferredSrc;
+        if (poster && element instanceof HTMLVideoElement) element.poster = freshSource;
+        else element.src = freshSource;
+        if (element instanceof HTMLMediaElement && !poster) element.load();
+      } catch (_) {
+        // The original Telegram card remains usable even if the post itself
+        // has since been deleted or made private.
+      }
+    }, 650);
+  });
 }
 
 function releaseDeferredMedia(container) {
@@ -2054,12 +2210,13 @@ function attachPhotoViewer(target, source, gallery = [source], galleryIndex = 0)
   }, { passive: false });
 }
 
-function createPostPhoto(item, total, index) {
+function createPostPhoto(item, total, index, post = null) {
   const image = document.createElement("img");
   image.alt = `Изображение ${index + 1} из ${total}`;
   image.loading = "lazy";
   image.referrerPolicy = "no-referrer";
   addImageProxyFallback(image, item.url, item.telegram_fallback_url);
+  addFreshPostMediaFallback(image, post, item, post?.media?.indexOf(item) ?? -1);
   deferMediaSource(image, item.url);
   return image;
 }
@@ -2425,6 +2582,13 @@ function renderVisualCollage(container, items, post = null) {
       preview.referrerPolicy = "no-referrer";
       if (item.poster) {
         addImageProxyFallback(preview, item.poster, videoThumbnailFallback(post, item));
+        addFreshPostMediaFallback(
+          preview,
+          post,
+          item,
+          post?.media?.indexOf(item) ?? -1,
+          { poster: true },
+        );
         deferMediaSource(preview, item.poster);
       }
       else preview.classList.add("media-collage-no-poster");
@@ -2459,7 +2623,7 @@ function renderVisualCollage(container, items, post = null) {
     } else {
       const viewerSource = item.telegram_fallback_url || item.url;
       tile.setAttribute("aria-label", `Открыть фотографию ${index + 1} из ${items.length}`);
-      tile.append(createPostPhoto(item, items.length, index));
+      tile.append(createPostPhoto(item, items.length, index, post));
       tile.addEventListener("click", () => openPhotoViewer(
         viewerSource,
         "photo",
@@ -2480,6 +2644,7 @@ function renderVisualCollage(container, items, post = null) {
       more.textContent = `+${items.length - 4}`;
       tile.append(more);
     }
+    attachTelegramMediaSpoiler(tile, item);
     collage.append(tile);
   });
   container.append(collage);
@@ -3172,12 +3337,13 @@ function renderTelegramPoll(container, poll, post = null) {
 }
 
 function renderTelegramServiceMessage(container, service, post = null) {
-  const card = document.createElement(post?.original_url ? "a" : "div");
+  const targetUrl = service?.url || post?.original_url || "";
+  const card = document.createElement(targetUrl ? "a" : "div");
   card.className = "telegram-service-message";
   const isPremiumGiveawayLaunch = service.service === "giveaway_launch" && service.icon !== "✦";
   card.classList.toggle("premium-giveaway-launch", isPremiumGiveawayLaunch);
-  if (post?.original_url) {
-    card.href = post.original_url;
+  if (targetUrl) {
+    card.href = targetUrl;
     card.target = "_blank";
     card.rel = "noopener noreferrer";
     card.title = "Открыть в Telegram";
@@ -3215,12 +3381,35 @@ function renderTelegramServiceMessage(container, service, post = null) {
   container.append(card);
 }
 
+function attachTelegramMediaSpoiler(host, item) {
+  if (!host || !item?.spoiler) return;
+  host.classList.add("telegram-media-spoiler");
+  const cover = document.createElement("span");
+  cover.className = "telegram-media-spoiler-cover";
+  cover.tabIndex = 0;
+  cover.setAttribute("role", "button");
+  cover.setAttribute("aria-label", "Показать скрытое медиа");
+  cover.innerHTML = '<span class="telegram-media-spoiler-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.7a2 2 0 0 0 2.7 2.7M9.9 4.3A10.8 10.8 0 0 1 12 4c5.1 0 8.7 4.4 9.6 5.7a4 4 0 0 1 .4.8M6.6 6.6A15.4 15.4 0 0 0 2.4 11c-.5.7-.5 1.6 0 2.3C3.3 14.6 6.9 19 12 19c1.7 0 3.2-.5 4.5-1.2"/></svg></span>';
+  const reveal = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    host.classList.add("revealed");
+    cover.remove();
+  };
+  cover.addEventListener("pointerdown", (event) => event.stopPropagation());
+  cover.addEventListener("click", reveal);
+  cover.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") reveal(event);
+  });
+  host.append(cover);
+}
+
 function renderMedia(container, media, post = null) {
   const items = media || [];
   const collageItems = items.filter((item) => ["photo", "video", "animation"].includes(item.type));
   const shouldRenderCollage = collageItems.length > 1;
   let collageRendered = false;
-  for (const item of items) {
+  for (const [mediaIndex, item] of items.entries()) {
     if (item.type === "service") {
       renderTelegramServiceMessage(container, item, post);
     } else if (item.type === "poll") {
@@ -3236,6 +3425,7 @@ function renderMedia(container, media, post = null) {
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
       addImageProxyFallback(image, item.url, item.telegram_fallback_url);
+      addFreshPostMediaFallback(image, post, item, mediaIndex);
       deferMediaSource(image, item.url);
       const viewerSource = item.telegram_fallback_url || item.url;
       image.addEventListener("click", () => openPhotoViewer(viewerSource, "photo"));
@@ -3277,6 +3467,13 @@ function renderMedia(container, media, post = null) {
           }, 0);
         });
         frame.append(image);
+        attachTelegramMediaSpoiler(frame, item);
+        container.append(frame);
+      } else if (item.spoiler) {
+        const frame = document.createElement("div");
+        frame.className = "telegram-photo-frame";
+        frame.append(image);
+        attachTelegramMediaSpoiler(frame, item);
         container.append(frame);
       } else {
         container.append(image);
@@ -3306,6 +3503,7 @@ function renderMedia(container, media, post = null) {
         stickerMedia.referrerPolicy = "no-referrer";
       }
       addTelegramMediaFallback(stickerMedia, item.url, item.telegram_fallback_url);
+      addFreshPostMediaFallback(stickerMedia, post, item, mediaIndex);
       deferMediaSource(stickerMedia, item.url, item.poster || "");
       stickerMedia.addEventListener("click", () => openPhotoViewer(
         item.telegram_fallback_url || item.url,
@@ -3345,6 +3543,7 @@ function renderMedia(container, media, post = null) {
         poster.loading = "lazy";
         poster.referrerPolicy = "no-referrer";
         addImageProxyFallback(poster, item.poster, videoThumbnailFallback(post, item));
+        addFreshPostMediaFallback(poster, post, item, mediaIndex, { poster: true });
         deferMediaSource(poster, item.poster);
         preview.append(poster);
       }
@@ -3364,6 +3563,7 @@ function renderMedia(container, media, post = null) {
       note.textContent = "Открыть видео в Telegram";
       preview.append(note);
       frame.append(preview);
+      attachTelegramMediaSpoiler(frame, item);
       container.append(frame);
     } else if (["link_preview", "external_video"].includes(item.type)) {
       const preview = document.createElement("a");
@@ -3444,12 +3644,14 @@ function renderMedia(container, media, post = null) {
         video.addEventListener("canplay", keepAnimationPlaying);
       }
       addTelegramMediaFallback(video, item.url, item.telegram_fallback_url);
+      addFreshPostMediaFallback(video, post, item, mediaIndex);
       if (isAnimation) deferMediaSource(video, item.url, item.poster || "");
       else deferVideoUntilRequested(
         video,
         item.url,
         item.poster || "",
         videoThumbnailFallback(post, item),
+        () => refreshPostMediaItem(post, mediaIndex, item),
       );
       let telegramMediaLoader = null;
       if (!isAnimation) {
@@ -3533,6 +3735,24 @@ function renderMedia(container, media, post = null) {
         roundPlay.type = "button";
         roundPlay.setAttribute("aria-label", "Воспроизвести видеосообщение");
         roundPlay.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l10-7L8 5Z"/></svg>';
+        const roundTimer = document.createElement("span");
+        const roundProgress = document.createElement("span");
+        const roundPreviewState = bindVideoPreviewState(
+          video,
+          roundTimer,
+          roundProgress,
+          item,
+        );
+        roundPreviewState.downloadMediaLabel = "Видеосообщение";
+        const updateRoundPreviewState = () => roundPreviewState.update(
+          Number.isFinite(video.currentTime) ? video.currentTime : 0,
+          Number.isFinite(video.duration) && video.duration > 0
+            ? video.duration
+            : roundPreviewState.duration,
+        );
+        video.addEventListener("loadedmetadata", updateRoundPreviewState);
+        video.addEventListener("durationchange", updateRoundPreviewState);
+        video.addEventListener("timeupdate", updateRoundPreviewState);
         const roundLabel = container.closest(".post-card")?.querySelector(".channel-title")?.textContent
           || container.closest(".comment-card")?.querySelector(".comment-author")?.textContent
           || "Видеосообщение";
@@ -3657,6 +3877,7 @@ function renderMedia(container, media, post = null) {
         }
         video.addEventListener("volumechange", () => saveSharedAudioSettings(video));
         frame.append(roundPlay);
+        attachVideoDownloadControl(frame, roundPreviewState);
       }
       if (isAnimation) {
         video.addEventListener("click", () => openPhotoViewer(
@@ -3741,6 +3962,7 @@ function renderMedia(container, media, post = null) {
         frame.append(expand);
       }
       attachVideoFileDownload(frame, post, item);
+      attachTelegramMediaSpoiler(frame, item);
       container.append(frame);
     } else if (item.type === "voice" || item.type === "audio") {
       createVoiceMessage(container, item, post);
@@ -5226,11 +5448,26 @@ function renderPostCommentPreview(slot, result) {
 }
 
 function renderPostCommentPreviewLoading(slot) {
-  // A post may enter the viewport long after the page itself was rendered.
-  // Keep a real, same-height comments row there while its count is fetched:
-  // a late skeleton looked like a rectangular block popping in and out.
-  renderPostCommentsEntry(slot);
+  slot.classList.remove("failed", "loading");
   slot.classList.add("pending");
+  slot.replaceChildren();
+
+  const bar = document.createElement("div");
+  bar.className = "post-comments-bar skeleton-comments-bar";
+  bar.setAttribute("aria-hidden", "true");
+  const avatars = document.createElement("span");
+  avatars.className = "feed-skeleton-comment-avatars";
+  avatars.append(
+    createSkeletonShape("feed-skeleton-comment-avatar"),
+    createSkeletonShape("feed-skeleton-comment-avatar"),
+    createSkeletonShape("feed-skeleton-comment-avatar"),
+  );
+  bar.append(
+    avatars,
+    createSkeletonShape("feed-skeleton-comment-count"),
+    createCommentPreviewArrow(),
+  );
+  slot.append(bar);
 }
 
 function renderPostCommentsEntry(slot) {
@@ -6278,16 +6515,58 @@ function compareCommentsForSort(first, second, sortMode) {
   );
 }
 
+function createCommentLoadingSkeleton(index = 0) {
+  const card = document.createElement("article");
+  card.className = "comment-loading-skeleton";
+  card.setAttribute("aria-hidden", "true");
+
+  const body = document.createElement("div");
+  body.className = "comment-loading-skeleton-body";
+  const bubble = document.createElement("div");
+  bubble.className = "comment-loading-skeleton-bubble";
+  bubble.append(
+    createSkeletonShape("comment-loading-skeleton-author"),
+    createSkeletonShape("comment-loading-skeleton-line comment-loading-skeleton-line-long"),
+    createSkeletonShape(index % 3 === 1
+      ? "comment-loading-skeleton-line comment-loading-skeleton-line-short"
+      : "comment-loading-skeleton-line comment-loading-skeleton-line-medium"),
+    createSkeletonShape("comment-loading-skeleton-time"),
+  );
+  body.append(bubble);
+  if (index % 2 === 0) {
+    const reactions = document.createElement("div");
+    reactions.className = "comment-loading-skeleton-reactions";
+    reactions.append(
+      createSkeletonShape("comment-loading-skeleton-emoji"),
+      createSkeletonShape("comment-loading-skeleton-reaction-count"),
+    );
+    body.append(reactions);
+  }
+  card.append(
+    createSkeletonShape("comment-loading-skeleton-avatar"),
+    body,
+  );
+  return card;
+}
+
+function renderCommentsLoadingSkeleton(labelText = "Загрузка комментариев") {
+  releaseDeferredMedia(commentsList);
+  commentsList.replaceChildren(
+    ...Array.from({ length: 6 }, (_, index) => createCommentLoadingSkeleton(index)),
+  );
+  commentsList.scrollTop = 0;
+  commentsList.setAttribute("aria-busy", "true");
+  commentsList.setAttribute("aria-label", labelText);
+}
+
 function setCommentsLoading(isLoading, labelText = "Загрузка комментариев") {
   commentsDialog.classList.toggle("comments-loading", isLoading);
   if (isLoading) {
-    const loading = document.createElement("div");
-    loading.className = "comments-loading-state";
-    const label = document.createElement("span");
-    label.textContent = labelText;
-    loading.append(createLoadingSquares("comments-loading-squares"), label);
-    commentsStatus.replaceChildren(loading);
-    commentsStatus.classList.remove("hidden");
+    renderCommentsLoadingSkeleton(labelText);
+    commentsStatus.classList.add("hidden");
+  } else {
+    commentsList.removeAttribute("aria-busy");
+    commentsList.removeAttribute("aria-label");
   }
 }
 
@@ -7079,6 +7358,10 @@ function formatCacheBytes(bytes) {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[index]}`;
 }
 
+function cacheDialogText(russian, english) {
+  return window.feedI18n?.language === "en" ? english : russian;
+}
+
 function selectedCacheCategories() {
   return [...cacheCategoryList.querySelectorAll("[data-cache-category]:checked")]
     .map((input) => input.dataset.cacheCategory);
@@ -7086,26 +7369,38 @@ function selectedCacheCategories() {
 
 function updateCacheDialogSelection() {
   const selected = selectedCacheCategories();
+  const unknownSize = Boolean(cacheStorageState?.unknown);
   const selectedBytes = selected.reduce(
     (total, category) => total + Number(cacheStorageState?.categories?.[category]?.bytes || 0),
     0,
   );
-  cacheDialogConfirm.disabled = selectedBytes <= 0;
-  cacheDialogConfirm.textContent = selectedBytes > 0
-    ? `Удалить ${formatCacheBytes(selectedBytes)}`
-    : "Удалить";
+  cacheDialogConfirm.disabled = !selected.length || (!unknownSize && selectedBytes <= 0);
+  cacheDialogConfirm.textContent = unknownSize
+    ? cacheDialogText("Удалить выбранное", "Delete selected")
+    : selectedBytes > 0
+    ? `${cacheDialogText("Удалить", "Delete")} ${formatCacheBytes(selectedBytes)}`
+    : cacheDialogText("Удалить", "Delete");
 }
 
 function renderCacheDialog(storage) {
   cacheStorageState = storage;
-  const labels = {
-    videos: "Видео и GIF",
-    music: "Музыка",
-    voice: "Голосовые",
-    files: "Остальные файлы",
-    images: "Изображения",
-    comments: "Комментарии",
-  };
+  const labels = window.feedI18n?.language === "en"
+    ? {
+        videos: "Videos and GIFs",
+        music: "Music",
+        voice: "Voice messages",
+        files: "Other files",
+        images: "Images",
+        comments: "Comments",
+      }
+    : {
+        videos: "Видео и GIF",
+        music: "Музыка",
+        voice: "Голосовые",
+        files: "Остальные файлы",
+        images: "Изображения",
+        comments: "Комментарии",
+      };
   cacheCategoryList.replaceChildren();
   for (const [category, label] of Object.entries(labels)) {
     const stats = storage.categories?.[category] || { files: 0, bytes: 0 };
@@ -7114,18 +7409,48 @@ function renderCacheDialog(storage) {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.dataset.cacheCategory = category;
-    input.checked = Number(stats.bytes) > 0;
-    input.disabled = Number(stats.bytes) <= 0;
+    input.checked = Boolean(storage.unknown) || Number(stats.bytes) > 0;
+    input.disabled = !storage.unknown && Number(stats.bytes) <= 0;
     const name = document.createElement("strong");
     name.textContent = label;
     const size = document.createElement("span");
-    size.textContent = `${formatCacheBytes(stats.bytes)} · ${stats.files}`;
+    size.textContent = storage.unknown
+      ? cacheDialogText("Размер не определён", "Size unavailable")
+      : `${formatCacheBytes(stats.bytes)} · ${stats.files}`;
     input.addEventListener("change", updateCacheDialogSelection);
     row.append(input, name, size);
     cacheCategoryList.append(row);
   }
-  cacheDialogHint.textContent = `Всего: ${formatCacheBytes(storage.bytes)} · файлов: ${storage.files}`;
+  cacheDialogHint.textContent = storage.unknown
+    ? cacheDialogText(
+        "Подсчёт не ответил — очистка всё равно доступна.",
+        "Size check did not respond — cleanup is still available.",
+      )
+    : cacheDialogText(
+        `Всего: ${formatCacheBytes(storage.bytes)} · файлов: ${storage.files}`,
+        `Total: ${formatCacheBytes(storage.bytes)} · files: ${storage.files}`,
+      );
   updateCacheDialogSelection();
+}
+
+async function loadCacheStorageSnapshot(timeoutMs = 2500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await api(`/api/cache?refresh=${Date.now()}`, {
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function renderUnknownCacheDialog() {
+  const categories = Object.fromEntries(
+    ["videos", "music", "voice", "files", "images", "comments"]
+      .map((category) => [category, { files: 0, bytes: 0 }]),
+  );
+  renderCacheDialog({ categories, files: 0, bytes: 0, unknown: true });
 }
 
 async function openCacheDialog() {
@@ -7133,14 +7458,18 @@ async function openCacheDialog() {
   closeSettingsMenu();
   cacheStorageState = null;
   cacheCategoryList.replaceChildren();
-  cacheDialogHint.textContent = "Считаем размер…";
+  cacheDialogHint.textContent = cacheDialogText("Считаем размер…", "Calculating size…");
   cacheDialogConfirm.disabled = true;
-  cacheDialogConfirm.textContent = "Удалить";
+  cacheDialogConfirm.textContent = cacheDialogText("Удалить", "Delete");
   cacheDialogBackdrop.classList.remove("hidden");
   try {
-    renderCacheDialog(await api("/api/cache"));
-  } catch (error) {
-    cacheDialogHint.textContent = error.message;
+    renderCacheDialog(await loadCacheStorageSnapshot());
+  } catch (_) {
+    try {
+      renderCacheDialog(await loadCacheStorageSnapshot());
+    } catch (_) {
+      renderUnknownCacheDialog();
+    }
   }
 }
 
@@ -7163,8 +7492,14 @@ async function clearSelectedCache() {
     closeCacheDialog();
     const failed = Number(result.failed_files || 0);
     showToast(failed
-      ? `Удалено ${formatCacheBytes(result.removed_bytes)}, занято файлов: ${failed}`
-      : `Удалено ${formatCacheBytes(result.removed_bytes)} кэша`);
+      ? cacheDialogText(
+          `Удалено ${formatCacheBytes(result.removed_bytes)}, занято файлов: ${failed}`,
+          `Removed ${formatCacheBytes(result.removed_bytes)}; files in use: ${failed}`,
+        )
+      : cacheDialogText(
+          `Удалено ${formatCacheBytes(result.removed_bytes)} кэша`,
+          `Removed ${formatCacheBytes(result.removed_bytes)} of cache`,
+        ));
   } catch (error) {
     cacheDialogHint.textContent = error.message;
     updateCacheDialogSelection();
@@ -7755,9 +8090,10 @@ function openComments(post, buttonLabel, sourceElement = null) {
         setCommentComposerCapabilities(null);
       }
     });
-  // Load one page first. Remaining pages are appended by the list sentinel;
-  // popular mode still performs an explicit complete scan when requested.
-  void loadComments();
+  // The default order is "oldest first", which is only truthful after the
+  // older Telegram pages have been collected. Keep the skeleton visible and
+  // open the discussion once its complete accessible thread is available.
+  void loadComments({ loadAll: true });
 }
 
 function closeComments({ fromHistory = false, afterClose = null, standardClose = false } = {}) {
@@ -7910,7 +8246,13 @@ function createPost(post) {
   for (const preview of [...postMedia.querySelectorAll(":scope > .external-link-preview")]) {
     postText.append(preview);
   }
-  addLongPostExpander(postText, post);
+  if (postMedia.children.length) {
+    postText.insertAdjacentElement(
+      post.media_above_text === false ? "afterend" : "beforebegin",
+      postMedia,
+    );
+  }
+  addLongPostExpander(postText, post, postMedia);
   const reactionsContainer = fragment.querySelector(".post-reactions");
   renderPostReactions(reactionsContainer, post.reactions, post);
   if (isCompactServicePost || isPinnedServicePost) {
@@ -8131,6 +8473,7 @@ function observeVirtualCards(cards) {
   cards.forEach((card) => cardResizeObserver?.observe(card));
   observePostCards(cards);
   observeCommentPreviews(cards);
+  scheduleNearbyDeferredMedia();
 }
 
 function createVirtualRange(feed, start, end) {
@@ -8509,7 +8852,9 @@ async function loadPosts(tab = state.activeTab, {
     feed.loading = false;
     feed.cacheKey = cacheKey;
     feed.cacheReady = false;
+    feed.excludedCount = 0;
     if (state.activeTab === tab) {
+      updateSettingsBanCount();
       stopViewTracking();
       resetVirtualFeed(feed);
       showInitialFeedSkeleton(tab);
@@ -8546,7 +8891,9 @@ async function loadPosts(tab = state.activeTab, {
       feed.hasMore = true;
       feed.cacheKey = cacheKey;
       feed.cacheReady = false;
+      feed.excludedCount = 0;
       if (state.activeTab === tab) {
+        updateSettingsBanCount();
         stopViewTracking();
         resetVirtualFeed(feed);
         startViewTracking();
@@ -8562,6 +8909,10 @@ async function loadPosts(tab = state.activeTab, {
     feed.hasMore = Boolean(page.next_cursor || page.has_remote_older);
     feed.cacheKey = cacheKey;
     feed.cacheReady = true;
+    if (Object.prototype.hasOwnProperty.call(page, "excluded_count")) {
+      feed.excludedCount = Math.max(0, Number(page.excluded_count) || 0);
+    }
+    if (state.activeTab === tab) updateSettingsBanCount();
 
     if (state.activeTab === tab && !holdInitialFeedSkeleton) {
       if (skeletonReset) clearInitialPostSkeleton(tab);
@@ -8636,7 +8987,7 @@ function updateChannelStripNavigation() {
 
 async function loadChannels(options = {}) {
   const parameters = new URLSearchParams();
-  if (state.bannedWords.length) parameters.set("exclude_words", state.bannedWords.join(" "));
+  if (state.bannedWords.length) parameters.set("exclude_words", state.bannedWords.join(","));
   const channelsPath = parameters.size ? `/api/channels?${parameters}` : "/api/channels";
   const channels = await api(channelsPath, options);
   if (options.signal?.aborted) return;
@@ -9483,6 +9834,7 @@ function invalidateSyncedFeedCaches(activeTab) {
     feed.virtual = createVirtualFeedState();
     feed.cacheKey = null;
     feed.cacheReady = false;
+    feed.excludedCount = 0;
     feed.visited = false;
     feed.autoLoadArmed = true;
   }
@@ -9583,6 +9935,7 @@ async function refreshActiveFeed(tab) {
       loadChannels({ signal: controller.signal }),
       loadPosts(refreshedTab, { reset: true, signal: controller.signal }),
     ]);
+    if (!controller.signal.aborted) showToast("Лента обновлена");
   } catch (error) {
     if (error?.name !== "AbortError") alert(error.message);
   } finally {
@@ -9605,6 +9958,7 @@ function cancelActiveFeedRefresh() {
 }
 
 const tabTouchTaps = new WeakMap();
+let lastTabTouchRefreshAt = 0;
 function optimizeFeedTabBeforeSwitch(tab) {
   if (!POST_FEED_TABS.has(tab)) return;
   const feed = state.feeds[tab];
@@ -9687,6 +10041,13 @@ document.querySelectorAll(".tab[data-tab]").forEach((tab) => {
   });
   tab.addEventListener("dblclick", (event) => {
     event.preventDefault();
+    // Chromium emits a synthetic dblclick after the two touch pointerups.
+    // Without this guard the pointer handler starts refresh and dblclick
+    // immediately interprets the same gesture as a second command/cancel.
+    if (
+      event.sourceCapabilities?.firesTouchEvents
+      || performance.now() - lastTabTouchRefreshAt < 500
+    ) return;
     refreshTabFromDoubleGesture(tab);
   });
   tab.addEventListener("pointerup", (event) => {
@@ -9700,6 +10061,7 @@ document.querySelectorAll(".tab[data-tab]").forEach((tab) => {
       && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) <= 26
     ) {
       tabTouchTaps.delete(tab);
+      lastTabTouchRefreshAt = performance.now();
       refreshTabFromDoubleGesture(tab);
     }
   });
@@ -10918,8 +11280,11 @@ function startInfiniteLoading() {
   window.addEventListener("resize", scheduleLoadMoreCheck, { passive: true });
   window.addEventListener("scroll", scheduleVirtualWindowCheck, { passive: true });
   window.addEventListener("resize", scheduleVirtualWindowCheck, { passive: true });
+  window.addEventListener("scroll", scheduleNearbyDeferredMedia, { passive: true });
+  window.addEventListener("resize", scheduleNearbyDeferredMedia, { passive: true });
   scheduleLoadMoreCheck();
   scheduleVirtualWindowCheck();
+  scheduleNearbyDeferredMedia();
 }
 
 function armActiveFeedAutoLoading() {

@@ -12,7 +12,7 @@
   </script>
   <title>Моя лента</title>
   <link id="appFavicon" rel="icon" type="image/svg+xml" href="/static/app-icon-dark.svg?v=feed-tab-plane-803">
-  <link rel="stylesheet" href="/static/styles.css?v=feed-tab-plane-803">
+  <link rel="stylesheet" href="/static/styles.css?v=cache-dialog-repair-830">
 </head>
 <body>
   <main class="layout">
@@ -55,6 +55,7 @@
           </button>
           <button class="settings-toggle header-tool-button" id="settingsToggle" type="button" title="Настройки" aria-label="Открыть настройки" aria-expanded="false" aria-controls="settingsMenu">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.7 3.7 10.4 2h3.2l.7 1.7 1.6.7 1.7-.7 2.3 2.3-.7 1.7.7 1.6 1.7.7v3.2l-1.7.7-.7 1.6.7 1.7-2.3 2.3-1.7-.7-1.6.7-.7 1.7h-3.2l-.7-1.7-1.6-.7-1.7.7-2.3-2.3.7-1.7-.7-1.6-1.7-.7V10l1.7-.7.7-1.6L4.1 6l2.3-2.3 1.7.7 1.6-.7Z"/><circle cx="12" cy="11.6" r="3.1"/></svg>
+            <span class="settings-ban-count hidden" id="settingsBanCount">0</span>
           </button>
         </div>
       </nav>
@@ -101,7 +102,7 @@
           </span>
           <span class="settings-menu-copy"><strong>Бан слов</strong><small>Скрывать посты с выбранными словами</small></span>
           <span class="settings-menu-trailing">
-            <b class="hidden" id="filterWordBanCount">0</b>
+            <b class="settings-word-ban-count hidden" id="filterWordBanCount">0</b>
             <svg class="settings-menu-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
           </span>
         </button>
@@ -210,7 +211,7 @@
     <section class="modal word-ban-dialog settings-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="wordBanTitle">
       <form id="wordBanForm">
         <label id="wordBanTitle" for="filterBanWords">Бан по словам</label>
-        <textarea id="filterBanWords" rows="3" maxlength="1200" placeholder="Слова через пробел" autocomplete="off" aria-label="Не показывать посты с этими словами"></textarea>
+        <textarea id="filterBanWords" rows="3" maxlength="1200" placeholder="Слова и фразы через запятую" autocomplete="off" aria-label="Не показывать посты с этими словами и фразами"></textarea>
         <button class="primary-button" id="wordBanSave" type="submit">Сохранить</button>
       </form>
     </section>
@@ -508,7 +509,7 @@
   <div class="comment-context-menu hidden" id="commentContextMenu" role="menu" aria-label="Действия с комментарием"></div>
   <div class="comment-profile-menu hidden" id="commentProfileMenu" role="menu" aria-label="Действия с профилем"></div>
 
-  <script src="/static/i18n.js?v=feed-tab-plane-803" defer></script>
-  <script src="/static/app.js?v=feed-tab-plane-803" defer></script>
+  <script src="/static/i18n.js?v=cache-dialog-i18n-831" defer></script>
+  <script src="/static/app.js?v=cache-dialog-i18n-831" defer></script>
 </body>
 </html>

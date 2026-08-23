@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -27,6 +29,7 @@ TRAY_TEXT = {
     "ru": {
         "name": "Моя лента",
         "open": "Открыть ленту",
+        "restart": "Перезапустить ленту",
         "quit": "Завершить",
         "starting": "запускается",
         "running": "работает",
@@ -37,6 +40,7 @@ TRAY_TEXT = {
     "en": {
         "name": "My Feed",
         "open": "Open feed",
+        "restart": "Restart feed",
         "quit": "Quit",
         "starting": "starting",
         "running": "running",
@@ -144,6 +148,7 @@ def run_tray_app() -> None:
     tray_theme = read_ui_theme()
     tray_status = "starting"
     site_url = SITE_URL
+    restart_requested = False
 
     def tray_text(key: str) -> str:
         return TRAY_TEXT[tray_language][key]
@@ -170,8 +175,15 @@ def run_tray_app() -> None:
         server.should_exit = True
         icon.stop()
 
+    def restart_app(icon: pystray.Icon, _item: object = None) -> None:
+        nonlocal restart_requested
+        restart_requested = True
+        server.should_exit = True
+        icon.stop()
+
     menu = pystray.Menu(
         pystray.MenuItem(lambda _item: tray_text("open"), open_site, default=True),
+        pystray.MenuItem(lambda _item: tray_text("restart"), restart_app),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(lambda _item: tray_text("quit"), quit_app),
     )
@@ -236,12 +248,24 @@ def run_tray_app() -> None:
     finally:
         server.should_exit = True
         server_thread.join(timeout=10)
+        if restart_requested and server_thread.is_alive():
+            server.force_exit = True
+            server_thread.join(timeout=5)
         if local_site is not None:
             zeroconf, service = local_site
             try:
                 zeroconf.unregister_service(service)
             finally:
                 zeroconf.close()
+        if restart_requested:
+            script = Path(__file__).resolve()
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                [sys.executable, str(script)],
+                cwd=str(script.parent),
+                close_fds=True,
+                creationflags=creation_flags,
+            )
 
 
 if __name__ == "__main__":

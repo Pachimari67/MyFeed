@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from telethon import TelegramClient
+from telethon.extensions import html as telethon_html
 from telethon.errors import (
     ApiIdInvalidError,
     FloodWaitError,
@@ -615,6 +616,30 @@ def cached_telegram_media_path(post_id: int, media_index: int, item: dict[str, A
     )
 
 
+def is_public_direct_media_url(item: dict[str, Any]) -> bool:
+    """Return whether media bytes can be cached without a Telegram login."""
+
+    source = str(item.get("url") or "").strip()
+    parsed = urlparse(source)
+    host = (parsed.hostname or "").casefold()
+    return bool(
+        parsed.scheme == "https"
+        and host
+        and host not in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+        and not item.get("telegram_file")
+    )
+
+
+def media_duration_seconds(value: Any) -> int:
+    parts = str(value or "").strip().split(":")
+    if not parts or len(parts) > 3 or not all(part.isdigit() for part in parts):
+        return 0
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return max(0, total)
+
+
 def cached_media_matches_declared_type(path: Path, item: dict[str, Any]) -> bool:
     """Reject an album video accidentally stored under an image cache key."""
     if str(item.get("type") or "") not in {"photo", "sticker"}:
@@ -754,6 +779,59 @@ def telegram_media_content_type(path: Path, item: dict[str, Any]) -> str:
 
 def cached_telegram_thumbnail_path(post_id: int, media_index: int) -> Path:
     return CACHE_VIDEO_DIR / f"{post_id}-{media_index}-cover.jpg"
+
+
+async def create_public_video_thumbnail(source: str, destination: Path) -> bool:
+    """Extract and cache a poster from a public video without Telegram login."""
+    if not source.startswith("https://"):
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f"{destination.stem}.public.part.jpg")
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    process: asyncio.subprocess.Process | None = None
+    try:
+        temporary.unlink(missing_ok=True)
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            "0.05",
+            "-i",
+            source,
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "4",
+            str(temporary),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+        await asyncio.wait_for(process.communicate(), timeout=40)
+        if process.returncode != 0 or not temporary.exists() or temporary.stat().st_size <= 0:
+            return False
+        temporary.replace(destination)
+        return True
+    except asyncio.TimeoutError:
+        if process and process.returncode is None:
+            process.kill()
+            try:
+                await process.wait()
+            except Exception:
+                pass
+        return False
+    except (OSError, RuntimeError):
+        return False
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def is_browser_video_item(item: dict[str, Any]) -> bool:
@@ -1010,6 +1088,16 @@ async def enrich_public_comment_telegram_data(
         else set()
     )
     media_comment_ids = {int(comment["id"]) for comment, _ in targets}
+    visual_media_comment_ids = {
+        int(comment["id"])
+        for comment in result.get("items", [])
+        if str(comment.get("id") or "").isdigit()
+        and any(
+            isinstance(item, dict)
+            and item.get("type") in {"photo", "video", "round_video", "animation"}
+            for item in comment.get("media", [])
+        )
+    }
     identity_comment_ids = {
         int(comment["id"])
         for comment in result.get("items", [])
@@ -1026,6 +1114,7 @@ async def enrich_public_comment_telegram_data(
     comment_ids = list(
         reaction_comment_ids
         | media_comment_ids
+        | visual_media_comment_ids
         | identity_comment_ids
         | reply_comment_ids
     )
@@ -1095,6 +1184,22 @@ async def enrich_public_comment_telegram_data(
             message = by_id.get(int(comment["id"]))
             if message:
                 comment["reactions"] = parse_telegram_reactions(message)
+
+        # Public Telegram HTML exposes the blur marker for some videos, but
+        # not for spoilered photos. The authenticated message contains the
+        # authoritative flag, so use it for both posts and comments.
+        for comment in result.get("items", []):
+            raw_comment_id = str(comment.get("id") or "")
+            if not raw_comment_id.isdigit():
+                continue
+            message = by_id.get(int(raw_comment_id))
+            if not bool(getattr(getattr(message, "media", None), "spoiler", False)):
+                continue
+            for item in comment.get("media", []):
+                if isinstance(item, dict) and item.get("type") in {
+                    "photo", "video", "round_video", "animation"
+                }:
+                    item["spoiler"] = True
 
         for comment, media_index in targets:
             message = by_id.get(int(comment["id"]))
@@ -1357,6 +1462,7 @@ def init_db() -> None:
                 text TEXT NOT NULL DEFAULT '',
                 text_html TEXT NOT NULL DEFAULT '',
                 media_json TEXT NOT NULL DEFAULT '[]',
+                media_above_text INTEGER NOT NULL DEFAULT 1,
                 context_json TEXT NOT NULL DEFAULT '{}',
                 reactions_json TEXT NOT NULL DEFAULT '[]',
                 published_at TEXT,
@@ -1433,6 +1539,14 @@ def init_db() -> None:
         if "reactions_json" not in post_columns:
             db.execute(
                 "ALTER TABLE posts ADD COLUMN reactions_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "media_above_text" not in post_columns:
+            # Telegram normally places the caption below its media. Existing
+            # cached posts therefore get the common layout immediately; each
+            # subsequent channel refresh replaces it with the exact per-post
+            # value parsed from Telegram.
+            db.execute(
+                "ALTER TABLE posts ADD COLUMN media_above_text INTEGER NOT NULL DEFAULT 1"
             )
         baseline_migration = db.execute(
             "SELECT value FROM app_meta WHERE key = 'new_counts_from_addition_v1'"
@@ -1655,6 +1769,47 @@ def parse_link_previews(message: Any, seen: set[str]) -> list[dict[str, Any]]:
     return previews
 
 
+def telegram_media_has_spoiler(element: Any) -> bool:
+    """Read Telegram's public blur marker without leaking from post text."""
+
+    current = element
+    while current is not None:
+        classes = " ".join(current.get("class", [])).casefold()
+        if any(marker in classes for marker in ("blured", "blurred", "spoiler")):
+            return True
+        current = current.parent
+        if current is not None and "tgme_widget_message" in set(current.get("class", [])):
+            break
+    return False
+
+
+def telegram_unsupported_video_player(unsupported: Any) -> Any | None:
+    if unsupported is None:
+        return None
+    return unsupported.find_parent(
+        class_=lambda value: value
+        and "video_player" in " ".join(value if isinstance(value, list) else [value])
+    )
+
+
+def telegram_hidden_unsupported_fallback(unsupported: Any) -> bool:
+    """Return whether Telegram already supplied a normal visible alternative.
+
+    Text-only posts can contain both ``media_supported_cont`` and a hidden
+    ``media_not_supported_cont`` for obsolete embedding clients. The latter
+    is not post media and must never become a downloadable placeholder.
+    """
+
+    if unsupported is None:
+        return False
+    return unsupported.find_parent(
+        class_=lambda value: value
+        and "media_not_supported_cont" in (
+            value if isinstance(value, list) else str(value).split()
+        )
+    ) is not None
+
+
 def parse_media(message: Any) -> list[dict[str, Any]]:
     media: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1704,7 +1859,10 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
     for element in message.select(".tgme_widget_message_photo_wrap"):
         url = style_photo_url(element.get("style"))
         if url and url not in seen:
-            media.append({"type": "photo", "url": url})
+            item = {"type": "photo", "url": url}
+            if telegram_media_has_spoiler(element):
+                item["spoiler"] = True
+            media.append(item)
             seen.add(url)
 
     for audio in message.select("audio"):
@@ -1807,6 +1965,8 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
             ) if player else None
             if duration_node:
                 item["duration"] = duration_node.get_text(" ", strip=True)
+            if telegram_media_has_spoiler(player or video):
+                item["spoiler"] = True
             media.append(item)
             seen.add(url)
 
@@ -1816,6 +1976,12 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
     unavailable_player = message.select_one(
         ".tgme_widget_message_video_player.not_supported"
     )
+    if unavailable_player is None:
+        unavailable_player = telegram_unsupported_video_player(
+            message.select_one(
+                ".tgme_widget_message_video_player .message_media_not_supported_wrap"
+            )
+        )
     has_direct_video = any(
         item.get("type") in {"video", "round_video", "animation"}
         for item in media
@@ -1838,6 +2004,8 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
             item["poster"] = poster
         if duration_node:
             item["duration"] = duration_node.get_text(" ", strip=True)
+        if telegram_media_has_spoiler(unavailable_player):
+            item["spoiler"] = True
         media.append(item)
 
     for document in message.select(".tgme_widget_message_document_wrap"):
@@ -1911,7 +2079,71 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
 
     media.extend(parse_link_previews(message, seen))
 
+    # Telegram replaces a few kinds of public media (polls, paid/unsupported
+    # attachments and some removed embeds) with an otherwise invisible block.
+    # Keep an honest, clickable placeholder so a text-light post never turns
+    # into a blank card when no Telegram account is connected. An authorised
+    # hydration pass replaces this item with the real poll/service below.
+    unsupported = message.select_one(".message_media_not_supported_wrap")
+    if (
+        unsupported
+        and not telegram_unsupported_video_player(unsupported)
+        and not telegram_hidden_unsupported_fallback(unsupported)
+        and not media
+    ):
+        open_link = unsupported.select_one("a[href]")
+        target = urljoin("https://t.me", open_link.get("href") or "") if open_link else ""
+        media.append(
+            {
+                "type": "service",
+                "service": "telegram_unavailable",
+                "icon": "↗",
+                "title": "Медиа доступно только в Telegram",
+                "description": "Открыть публикацию в Telegram",
+                "url": target,
+            }
+        )
+
     return media
+
+
+TELEGRAM_LAYOUT_MEDIA_SELECTOR = ", ".join(
+    (
+        ".tgme_widget_message_grouped_wrap",
+        ".tgme_widget_message_photo_wrap",
+        ".tgme_widget_message_video_player",
+        ".tgme_widget_message_document_wrap",
+        ".tgme_widget_message_sticker",
+        ".tgme_widget_message_videosticker",
+        ".tgme_widget_message_poll",
+        ".message_media_not_supported_wrap",
+        "audio",
+        "video",
+    )
+)
+
+
+def parse_media_above_text(
+    message: Any,
+    text_node: Any,
+    media: list[dict[str, Any]],
+) -> bool:
+    """Read Telegram's per-post choice of caption above or below media."""
+
+    if text_node is None or not any(
+        isinstance(item, dict) and item.get("type") != "link_preview"
+        for item in media
+    ):
+        return True
+    media_node = message.select_one(TELEGRAM_LAYOUT_MEDIA_SELECTOR)
+    if media_node is None or text_node.find(media_node) is not None:
+        return True
+    positions = {
+        id(node): index
+        for index, node in enumerate(message.descendants)
+        if getattr(node, "name", None)
+    }
+    return positions.get(id(media_node), 10**9) < positions.get(id(text_node), 10**9)
 
 
 def telegram_text_plain(value: Any) -> str:
@@ -2210,6 +2442,28 @@ def parse_telegram_rich_message(message: Any) -> dict[str, str] | None:
     if not plain:
         return None
     return {"text": plain, "html": html}
+
+
+def parse_telegram_entity_message(
+    message: Any,
+    username: str,
+) -> dict[str, str] | None:
+    """Render entity markup hidden by Telegram's public post widget."""
+
+    text = telegram_text_plain(getattr(message, "message", ""))
+    entities = getattr(message, "entities", None) or []
+    supported_entity_types = {"MessageEntityCustomEmoji", "MessageEntitySpoiler"}
+    if not text or not any(
+        type(entity).__name__ in supported_entity_types for entity in entities
+    ):
+        return None
+    try:
+        raw_html = telethon_html.unparse(text, entities)
+        wrapper = BeautifulSoup(f"<div>{raw_html}</div>", "html.parser").div
+        safe_html = sanitize_telegram_text_html(wrapper, username) if wrapper else ""
+    except Exception:
+        return None
+    return {"text": text, "html": safe_html} if safe_html else None
 
 
 def parse_telegram_user_colors(soup: Any) -> dict[str, dict[str, str]]:
@@ -2530,12 +2784,14 @@ def parse_public_page(html: str, username: str) -> dict[str, Any]:
         published_at = time_node.get("datetime") if time_node else None
         views_node = message.select_one(".tgme_widget_message_views")
         views = views_node.get_text(" ", strip=True) if views_node else None
+        media = parse_media(message)
         posts.append(
             {
                 "telegram_post_id": post_id,
                 "text": text,
                 "text_html": text_html,
-                "media": parse_media(message),
+                "media": media,
+                "media_above_text": parse_media_above_text(message, text_node, media),
                 "context": parse_post_context(message, user_colors),
                 "reactions": parse_reactions(message),
                 # Telegram's public embed intentionally hides poll content.
@@ -2543,6 +2799,12 @@ def parse_public_page(html: str, username: str) -> dict[str, Any]:
                 # authorised Telegram session without probing every post.
                 "requires_poll_hydration": bool(
                     message.select_one(".message_media_not_supported_wrap")
+                    and not telegram_unsupported_video_player(
+                        message.select_one(".message_media_not_supported_wrap")
+                    )
+                    and not telegram_hidden_unsupported_fallback(
+                        message.select_one(".message_media_not_supported_wrap")
+                    )
                 ),
                 "published_at": published_at,
                 "views": views,
@@ -2831,6 +3093,11 @@ async def hydrate_public_polls(username: str, posts: list[dict[str, Any]]) -> in
         for post in posts
         if (
             post.get("requires_poll_hydration")
+            or any(
+                isinstance(item, dict)
+                and item.get("type") in {"photo", "video", "round_video", "animation"}
+                for item in post.get("media", [])
+            )
             or (
                 not str(post.get("text") or "").strip()
                 and not post.get("media")
@@ -2860,10 +3127,19 @@ async def hydrate_public_polls(username: str, posts: list[dict[str, Any]]) -> in
             message = by_id.get(int(post["telegram_post_id"]))
             changed = False
             rich_message = parse_telegram_rich_message(message)
-            if rich_message:
-                post["text"] = rich_message["text"]
-                post["text_html"] = rich_message["html"]
+            entity_message = parse_telegram_entity_message(message, username)
+            hydrated_text = rich_message or entity_message
+            if hydrated_text:
+                post["text"] = hydrated_text["text"]
+                post["text_html"] = hydrated_text["html"]
                 changed = True
+            if bool(getattr(getattr(message, "media", None), "spoiler", False)):
+                for item in post.get("media", []):
+                    if isinstance(item, dict) and item.get("type") in {
+                        "photo", "video", "round_video", "animation"
+                    }:
+                        item["spoiler"] = True
+                        changed = True
             poll = parse_telegram_poll(message)
             if poll:
                 post["media"].append(poll)
@@ -2872,6 +3148,15 @@ async def hydrate_public_polls(username: str, posts: list[dict[str, Any]]) -> in
                 client,
                 parse_telegram_service_action(message),
             )
+            if hydrated_text or poll or service:
+                post["media"] = [
+                    item
+                    for item in post.get("media", [])
+                    if not (
+                        isinstance(item, dict)
+                        and item.get("service") == "telegram_unavailable"
+                    )
+                ]
             if service:
                 post["media"].append(service)
                 changed = True
@@ -3195,6 +3480,9 @@ async def cached_public_comments_page(
                         "total": int(stored.get("total") or 0),
                         "available": bool(stored.get("available", False)),
                         "has_remote_more": bool(stored.get("has_remote_more", False)),
+                        # Missing in old cache files by design: they must be
+                        # verified once before being trusted as complete.
+                        "fully_loaded": bool(stored.get("fully_loaded", False)),
                         "stored_at": now - age,
                     }
                     public_comments_page_cache[key] = cached
@@ -3209,7 +3497,7 @@ async def cached_public_comments_page(
             # newest Telegram page. Keep its older tail and merge fresh or
             # edited replies into it instead of walking the whole discussion
             # again before the dialog can open.
-            if load_all and cached and not cached.get("has_remote_more", False):
+            if load_all and cached and cached.get("fully_loaded", False):
                 latest = await fetch_public_comments(
                     username,
                     telegram_post_id,
@@ -3230,19 +3518,28 @@ async def cached_public_comments_page(
                     key=lambda item: int(item.get("id") or 0),
                     reverse=True,
                 )
+                merged_total = max(
+                    len(merged_items),
+                    int(latest.get("total") or 0),
+                )
+                # Older builds could mark a partial disk page as complete.
+                # A fresh Telegram page exposes that mismatch through its
+                # total/more marker; force one complete walk instead of
+                # permanently treating the missing older tail as deleted.
+                needs_complete_reload = bool(latest.get("has_more", False)) and (
+                    len(merged_items) < merged_total
+                )
                 cached = {
                     "items": merged_items,
-                    "total": max(
-                        len(merged_items),
-                        int(latest.get("total") or 0),
-                    ),
+                    "total": merged_total,
                     "available": bool(latest.get("available", False)),
-                    "has_remote_more": False,
+                    "has_remote_more": needs_complete_reload,
+                    "fully_loaded": not needs_complete_reload,
                     "stored_at": now,
                 }
                 public_comments_page_cache[key] = cached
                 persist_cached_comments()
-                loaded_all_now = True
+                loaded_all_now = not needs_complete_reload
             else:
                 initial = (
                     await fetch_public_comments(
@@ -3273,12 +3570,16 @@ async def cached_public_comments_page(
                     # our explicit safety cap.
                     "has_remote_more": bool(initial.get("has_more", False))
                     and (not load_all or len(initial_items) >= 5000),
+                    "fully_loaded": bool(load_all) and not (
+                        bool(initial.get("has_more", False))
+                        and len(initial_items) >= 5000
+                    ),
                     "stored_at": now,
                 }
                 public_comments_page_cache[key] = cached
                 persist_cached_comments()
 
-        if load_all and cached["has_remote_more"] and not loaded_all_now:
+        if load_all and not cached.get("fully_loaded", False) and not loaded_all_now:
             complete = await fetch_public_comments(
                 username,
                 telegram_post_id,
@@ -3295,6 +3596,10 @@ async def cached_public_comments_page(
                 "available": bool(complete.get("available", False)),
                 "has_remote_more": bool(complete.get("has_more", False))
                 and len(complete_items) >= 5000,
+                "fully_loaded": not (
+                    bool(complete.get("has_more", False))
+                    and len(complete_items) >= 5000
+                ),
                 "stored_at": now,
             }
             public_comments_page_cache[key] = cached
@@ -3336,6 +3641,7 @@ async def cached_public_comments_page(
             cached["has_remote_more"] = bool(older.get("has_more", False)) or bool(
                 new_older_items and len(items) < int(cached.get("total") or 0)
             )
+            cached["fully_loaded"] = not cached["has_remote_more"]
             cached["stored_at"] = now
             try:
                 disk_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -3475,7 +3781,7 @@ def save_scraped_channel(
             # which reaction belongs to the signed-in account. Preserve that
             # local flag between background syncs.
             existing = db.execute(
-                "SELECT reactions_json FROM posts WHERE channel_id = ? AND telegram_post_id = ?",
+                "SELECT reactions_json, media_json FROM posts WHERE channel_id = ? AND telegram_post_id = ?",
                 (channel_id, post["telegram_post_id"]),
             ).fetchone()
             if existing:
@@ -3501,6 +3807,25 @@ def save_scraped_channel(
                     for key, item in selected_reactions.items():
                         if key not in fresh_keys:
                             fresh_reactions.append(item)
+                # Public photo embeds do not always expose Telegram's spoiler
+                # bit. Once it has been learned from the authenticated API,
+                # keep it through later public/background refreshes.
+                try:
+                    previous_media = json.loads(existing["media_json"] or "[]")
+                except (json.JSONDecodeError, TypeError):
+                    previous_media = []
+                fresh_media = post.get("media", [])
+                if isinstance(previous_media, list) and isinstance(fresh_media, list):
+                    for index, fresh_item in enumerate(fresh_media):
+                        if not isinstance(fresh_item, dict) or index >= len(previous_media):
+                            continue
+                        previous_item = previous_media[index]
+                        if (
+                            isinstance(previous_item, dict)
+                            and previous_item.get("spoiler") is True
+                            and previous_item.get("type") == fresh_item.get("type")
+                        ):
+                            fresh_item["spoiler"] = True
             is_newer_than_channel = was_published_after_added(
                 post["published_at"], channel["created_at"]
             )
@@ -3508,14 +3833,16 @@ def save_scraped_channel(
             cursor = db.execute(
                 """
                 INSERT INTO posts (
-                    channel_id, telegram_post_id, text, text_html, media_json, context_json, reactions_json,
+                    channel_id, telegram_post_id, text, text_html, media_json, media_above_text,
+                    context_json, reactions_json,
                     published_at, fetched_at, views, original_url, viewed_at,
                     is_baseline
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel_id, telegram_post_id) DO UPDATE SET
                     text = excluded.text,
                     text_html = excluded.text_html,
                     media_json = excluded.media_json,
+                    media_above_text = excluded.media_above_text,
                     context_json = excluded.context_json,
                     reactions_json = excluded.reactions_json,
                     published_at = excluded.published_at,
@@ -3529,6 +3856,7 @@ def save_scraped_channel(
                     post["text"],
                     post.get("text_html", ""),
                     json.dumps(post["media"], ensure_ascii=False),
+                    1 if post.get("media_above_text", True) else 0,
                     json.dumps(post.get("context", {}), ensure_ascii=False),
                     json.dumps(post.get("reactions", []), ensure_ascii=False),
                     post["published_at"],
@@ -3794,7 +4122,8 @@ async def hydrate_stored_polls() -> int:
     with closing(db_connect()) as db:
         rows = db.execute(
             """
-            SELECT p.id, p.telegram_post_id, p.media_json, c.username
+            SELECT p.id, p.telegram_post_id, p.text, p.text_html,
+                   p.media_json, c.username
             FROM posts p
             JOIN channels c ON c.id = p.channel_id
             WHERE (p.media_json = '[]' AND TRIM(p.text) = '')
@@ -3835,7 +4164,9 @@ async def hydrate_stored_polls() -> int:
                     parse_telegram_service_action(message),
                 )
                 rich_message = parse_telegram_rich_message(message)
-                if not poll and not service and not rich_message:
+                entity_message = parse_telegram_entity_message(message, username)
+                hydrated_text = rich_message or entity_message
+                if not poll and not service and not hydrated_text:
                     continue
                 try:
                     media = json.loads(row["media_json"])
@@ -3843,11 +4174,19 @@ async def hydrate_stored_polls() -> int:
                     media = []
                 if not isinstance(media, list):
                     media = []
+                media = [
+                    item
+                    for item in media
+                    if not (
+                        isinstance(item, dict)
+                        and item.get("service") == "telegram_unavailable"
+                    )
+                ]
                 text = str(row["text"] or "")
                 text_html = str(row["text_html"] or "")
-                if rich_message:
-                    text = rich_message["text"]
-                    text_html = rich_message["html"]
+                if hydrated_text:
+                    text = hydrated_text["text"]
+                    text_html = hydrated_text["html"]
                 if poll:
                     poll_index = next(
                         (
@@ -5053,9 +5392,79 @@ async def telegram_emoji(emoji_id: str) -> JSONResponse:
             result[key] = value
     if not result.get("emoji") and not result.get("thumb"):
         raise HTTPException(status_code=404, detail="Эмодзи не найден")
+    local_source = f"/api/telegram-emoji/{emoji_id}/file"
+    if emoji_type in {"webm", "webp"} and result.get("emoji"):
+        result["emoji"] = local_source
+    elif result.get("thumb"):
+        result["thumb"] = local_source
     return JSONResponse(
         content=result,
         headers={"Cache-Control": "public, max-age=1800"},
+    )
+
+
+@app.get("/api/telegram-emoji/{emoji_id}/file")
+async def telegram_emoji_file(emoji_id: str) -> FileResponse:
+    """Cache custom emoji locally so phones do not depend on Telegram CDN."""
+
+    if not re.fullmatch(r"\d{10,24}", emoji_id):
+        raise HTTPException(status_code=400, detail="Некорректный ID эмодзи")
+    existing = next(
+        (
+            path
+            for extension in ("webm", "webp")
+            if (path := CACHE_IMAGES_DIR / f"emoji-{emoji_id}.{extension}").exists()
+            and path.stat().st_size > 0
+        ),
+        None,
+    )
+    if existing:
+        return FileResponse(
+            existing,
+            media_type=mimetypes.guess_type(existing.name)[0] or "application/octet-stream",
+            headers={"Cache-Control": "public, max-age=604800, immutable"},
+        )
+
+    try:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": "Mozilla/5.0 Chrome/124.0 Safari/537.36"},
+            follow_redirects=True,
+            timeout=30,
+        ) as client:
+            metadata_response = await client.get(f"https://t.me/i/emoji/{emoji_id}.json")
+            metadata_response.raise_for_status()
+            metadata = metadata_response.json()
+            emoji_type = str(metadata.get("type") or "")
+            source_url = str(
+                metadata.get("emoji")
+                if emoji_type in {"webm", "webp"}
+                else metadata.get("thumb")
+                or ""
+            )
+            if urlparse(source_url).scheme != "https":
+                raise ValueError("missing emoji source")
+            extension = emoji_type if emoji_type in {"webm", "webp"} else "webp"
+            media_response = await client.get(source_url)
+            media_response.raise_for_status()
+            payload = media_response.content
+            if not payload or len(payload) > 8 * 1024 * 1024:
+                raise ValueError("invalid emoji payload")
+    except (httpx.HTTPError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=502, detail="Telegram не отдал кастомный эмодзи") from exc
+
+    destination = CACHE_IMAGES_DIR / f"emoji-{emoji_id}.{extension}"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(f".part{destination.suffix}")
+    try:
+        temporary.write_bytes(payload)
+        temporary.replace(destination)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="Не удалось сохранить эмодзи в кеш") from exc
+    return FileResponse(
+        destination,
+        media_type=mimetypes.guess_type(destination.name)[0] or "application/octet-stream",
+        headers={"Cache-Control": "public, max-age=604800, immutable"},
     )
 
 
@@ -5143,6 +5552,35 @@ def add_reply_thumbnail_fallback(context: dict[str, Any]) -> None:
 
 def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
     media = json.loads(row["media_json"])
+    if not isinstance(media, list):
+        media = []
+    if telegram_media_access_enabled and str(row["text"] or "").strip():
+        # Never keep the public-widget authorization placeholder after a real
+        # Telegram session has been accepted. If entity hydration is briefly
+        # unavailable, the Unicode fallback text is still more useful than a
+        # false "sign in" card.
+        media = [
+            item
+            for item in media
+            if not (
+                isinstance(item, dict)
+                and item.get("service") == "telegram_unavailable"
+            )
+        ]
+    if not str(row["text"] or "").strip() and not media:
+        # A deleted or no-longer-public Telegram message used to render as a
+        # completely invisible card. Preserve its place in the feed and make
+        # the reason explicit instead.
+        media.append(
+            {
+                "type": "service",
+                "service": "post_unavailable",
+                "icon": "!",
+                "title": "Публикация недоступна",
+                "description": "Telegram больше не показывает содержимое этого поста",
+                "url": row["original_url"],
+            }
+        )
     context = json.loads(row["context_json"] or "{}")
     add_reply_thumbnail_fallback(context)
     reactions = json.loads(row["reactions_json"] or "[]")
@@ -5216,7 +5654,7 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
             item["telegram_fallback_url"] = (
                 f"/api/posts/{row['id']}/media/{media_index}/file?v=album2"
             )
-        if telegram_media_access_enabled and media_type in {
+        if (telegram_media_access_enabled or is_public_direct_media_url(item)) and media_type in {
             "video",
             "round_video",
             "animation",
@@ -5227,7 +5665,11 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
                 item["poster"] = thumbnail_url
             elif str(item.get("poster") or "").startswith("https://"):
                 item["telegram_thumbnail_fallback_url"] = thumbnail_url
-        if telegram_media_access_enabled and media_type in {
+        has_public_buffer_source = (
+            media_type in {"video", "round_video", "voice", "audio"}
+            and is_public_direct_media_url(item)
+        )
+        if (telegram_media_access_enabled or has_public_buffer_source) and media_type in {
             "video",
             "round_video",
             "telegram_video",
@@ -5246,6 +5688,7 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
         "text": row["text"],
         "text_html": row["text_html"],
         "media": media,
+        "media_above_text": bool(row["media_above_text"]),
         "context": context,
         "reactions": reactions,
         "published_at": row["published_at"],
@@ -5306,9 +5749,9 @@ def normalize_channel_filters(
 
 def normalize_excluded_words(value: str | None) -> list[str]:
     words = [
-        word.casefold()
-        for word in re.split(r"[\s,;]+", (value or "").strip())
-        if word and len(word) <= 80
+        phrase.strip().casefold()
+        for phrase in re.split(r"[,;\r\n]+", (value or "").strip())
+        if phrase.strip() and len(phrase.strip()) <= 80
     ]
     normalized = list(dict.fromkeys(words))
     if len(normalized) > 50:
@@ -5416,6 +5859,7 @@ def read_post_page(
     if channel_favorites_only:
         conditions.append("c.is_favorite = 1")
     parameters: list[Any] = []
+    excluded_phrases = normalize_excluded_words(exclude_words)
     append_post_filters(
         conditions,
         parameters,
@@ -5423,8 +5867,13 @@ def read_post_page(
         channel_ids=channel_ids,
         media_types=media_types,
         search=search,
-        exclude_words=exclude_words,
+        exclude_words=None,
     )
+    scope_conditions = list(conditions)
+    scope_parameters = list(parameters)
+    for phrase in excluded_phrases:
+        conditions.append("CASEFOLD_CONTAINS(COALESCE(p.text, ''), ?) = 0")
+        parameters.append(phrase)
     if cursor:
         sort_at, post_id = decode_post_cursor(cursor)
         conditions.append(
@@ -5435,14 +5884,33 @@ def read_post_page(
     parameters.append(limit + 1)
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
     query = POST_SELECT + where_clause + f" ORDER BY {sort_expression} DESC, p.id DESC LIMIT ?"
+    excluded_count = 0
     with closing(db_connect()) as db:
         rows = db.execute(query, parameters).fetchall()
+        if cursor is None and excluded_phrases:
+            blocked_conditions = scope_conditions + [
+                "(" + " OR ".join(
+                    "CASEFOLD_CONTAINS(COALESCE(p.text, ''), ?) = 1"
+                    for _ in excluded_phrases
+                ) + ")"
+            ]
+            blocked_where = " WHERE " + " AND ".join(blocked_conditions)
+            count_row = db.execute(
+                "SELECT COUNT(p.id) "
+                "FROM posts p JOIN channels c ON c.id = p.channel_id"
+                + blocked_where,
+                [*scope_parameters, *excluded_phrases],
+            ).fetchone()
+            excluded_count = int(count_row[0] or 0)
     has_more = len(rows) > limit
     page_rows = rows[:limit]
-    return {
+    result = {
         "items": [serialize_post(row) for row in page_rows],
         "next_cursor": encode_post_cursor(page_rows[-1], sort_key) if has_more and page_rows else None,
     }
+    if cursor is None:
+        result["excluded_count"] = excluded_count
+    return result
 
 
 def read_post_window(target: sqlite3.Row, newer_limit: int = 4, older_limit: int = 6) -> dict[str, Any]:
@@ -5490,7 +5958,10 @@ def read_post_window(target: sqlite3.Row, newer_limit: int = 4, older_limit: int
 
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 @app.post("/api/ui/language")
@@ -5951,6 +6422,180 @@ async def resolve_local_post(
     }
 
 
+async def fetch_public_post_snapshot(
+    username: str,
+    telegram_post_id: int,
+) -> dict[str, Any] | None:
+    """Fetch fresh public CDN URLs for one already stored post."""
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 Chrome/124.0 Safari/537.36"
+        ),
+        "Accept-Language": "ru,en;q=0.8",
+    }
+    requests = (
+        (f"https://t.me/{username}/{telegram_post_id}", {"embed": "1", "mode": "tme"}),
+        (f"https://t.me/s/{username}", {"before": str(telegram_post_id + 1)}),
+    )
+    try:
+        async with httpx.AsyncClient(
+            headers=headers,
+            follow_redirects=True,
+            timeout=45,
+        ) as client:
+            for url, parameters in requests:
+                response = await client.get(url, params=parameters)
+                if response.status_code >= 400:
+                    continue
+                try:
+                    parsed = parse_public_page(response.text, username)
+                except ValueError:
+                    continue
+                match = next(
+                    (
+                        post
+                        for post in parsed.get("posts", [])
+                        if int(post.get("telegram_post_id") or 0) == telegram_post_id
+                    ),
+                    None,
+                )
+                if match:
+                    return match
+    except httpx.HTTPError:
+        return None
+    return None
+
+
+async def refresh_expired_public_media_item(
+    row: sqlite3.Row,
+    media_index: int,
+    item: dict[str, Any],
+) -> bool:
+    """Replace an expired temporary Telegram CDN URL and persist it."""
+
+    fresh = await fetch_public_post_snapshot(
+        str(row["username"]),
+        int(row["telegram_post_id"]),
+    )
+    if not fresh:
+        return False
+    fresh_media = [value for value in fresh.get("media", []) if isinstance(value, dict)]
+    media_type = str(item.get("type") or "")
+    replacement = None
+    if media_index < len(fresh_media) and fresh_media[media_index].get("type") == media_type:
+        replacement = fresh_media[media_index]
+    if replacement is None:
+        current_name = Path(urlparse(str(item.get("url") or "")).path).name
+        replacement = next(
+            (
+                value
+                for value in fresh_media
+                if value.get("type") == media_type
+                and Path(urlparse(str(value.get("url") or "")).path).name == current_name
+            ),
+            None,
+        )
+    new_url = str((replacement or {}).get("url") or "")
+    if not new_url or new_url == str(item.get("url") or ""):
+        return False
+
+    refreshed_fields = {
+        key: replacement[key]
+        for key in ("url", "poster", "duration", "format", "extension", "spoiler")
+        if key in replacement
+    }
+    with closing(db_connect()) as db:
+        stored = db.execute(
+            "SELECT media_json FROM posts WHERE id = ?",
+            (int(row["id"]),),
+        ).fetchone()
+        if not stored:
+            return False
+        try:
+            stored_media = json.loads(stored["media_json"] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            return False
+        if media_index >= len(stored_media) or not isinstance(stored_media[media_index], dict):
+            return False
+        # Merge instead of replacing so an authenticated spoiler flag and
+        # album source metadata survive a lightweight public URL refresh.
+        stored_media[media_index].update(refreshed_fields)
+        db.execute(
+            "UPDATE posts SET media_json = ? WHERE id = ?",
+            (json.dumps(stored_media, ensure_ascii=False), int(row["id"])),
+        )
+        db.commit()
+    item.update(refreshed_fields)
+    return True
+
+
+@app.post("/api/posts/{post_id}/refresh-media")
+async def refresh_public_post_media(post_id: int) -> dict[str, Any]:
+    with closing(db_connect()) as db:
+        source = db.execute(
+            """
+            SELECT p.id, p.telegram_post_id, p.media_json, c.username
+            FROM posts p
+            JOIN channels c ON c.id = p.channel_id
+            WHERE p.id = ?
+            """,
+            (post_id,),
+        ).fetchone()
+    if not source:
+        raise HTTPException(status_code=404, detail="Пост не найден")
+
+    fresh = await fetch_public_post_snapshot(
+        str(source["username"]),
+        int(source["telegram_post_id"]),
+    )
+    if not fresh:
+        raise HTTPException(status_code=404, detail="Telegram больше не показывает медиа этого поста")
+    await hydrate_public_polls(str(source["username"]), [fresh])
+    try:
+        previous_media = json.loads(source["media_json"] or "[]")
+    except (json.JSONDecodeError, TypeError):
+        previous_media = []
+    for index, fresh_item in enumerate(fresh.get("media", [])):
+        if not isinstance(fresh_item, dict) or index >= len(previous_media):
+            continue
+        previous_item = previous_media[index]
+        if (
+            isinstance(previous_item, dict)
+            and previous_item.get("spoiler") is True
+            and previous_item.get("type") == fresh_item.get("type")
+        ):
+            fresh_item["spoiler"] = True
+    has_hydrated_entity = "tg-custom-emoji" in str(fresh.get("text_html") or "")
+    if not fresh.get("media") and not has_hydrated_entity:
+        raise HTTPException(status_code=404, detail="Telegram больше не показывает медиа этого поста")
+
+    with closing(db_connect()) as db:
+        db.execute(
+            """
+            UPDATE posts
+            SET media_json = ?, media_above_text = ?, context_json = ?, reactions_json = ?,
+                views = COALESCE(?, views), original_url = COALESCE(?, original_url)
+            WHERE id = ?
+            """,
+            (
+                json.dumps(fresh["media"], ensure_ascii=False),
+                1 if fresh.get("media_above_text", True) else 0,
+                json.dumps(fresh.get("context", {}), ensure_ascii=False),
+                json.dumps(fresh.get("reactions", []), ensure_ascii=False),
+                fresh.get("views"),
+                fresh.get("original_url"),
+                post_id,
+            ),
+        )
+        db.commit()
+        row = db.execute(POST_SELECT + " WHERE p.id = ?", (post_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Пост не найден")
+    return {"post": serialize_post(row)}
+
+
 @app.post("/api/posts/{post_id}/view")
 async def mark_post_viewed(post_id: int) -> dict[str, Any]:
     viewed_at = utc_now()
@@ -6020,6 +6665,39 @@ async def ensure_telegram_video_metadata(
     stored = read_telegram_video_buffer_metadata(metadata)
     if stored["total_bytes"] > 0 and stored["duration_seconds"] > 0:
         return
+
+    if is_public_direct_media_url(item):
+        total_bytes = stored["total_bytes"]
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 Chrome/124.0 Safari/537.36",
+                "Accept-Encoding": "identity",
+            }
+            async with httpx.AsyncClient(follow_redirects=True, timeout=30) as client:
+                response = await client.head(str(item["url"]), headers=headers)
+                if response.status_code < 400:
+                    total_bytes = int(response.headers.get("content-length") or 0)
+                if total_bytes <= 0:
+                    headers["Range"] = "bytes=0-0"
+                    async with client.stream("GET", str(item["url"]), headers=headers) as ranged:
+                        if ranged.status_code < 400:
+                            content_range = ranged.headers.get("content-range", "")
+                            match = re.search(r"/(\d+)$", content_range)
+                            if match:
+                                total_bytes = int(match.group(1))
+                            elif ranged.status_code == 200:
+                                total_bytes = int(ranged.headers.get("content-length") or 0)
+        except (httpx.HTTPError, ValueError, TypeError):
+            # The actual background request can still succeed after a HEAD
+            # refusal, so leave the control usable with unknown progress.
+            total_bytes = stored["total_bytes"]
+        store_telegram_video_buffer_metadata(
+            metadata,
+            total_bytes,
+            media_duration_seconds(item.get("duration")),
+        )
+        return
+
     metadata_lock = telegram_video_metadata_locks.setdefault(
         str(cache_file), asyncio.Lock()
     )
@@ -6136,6 +6814,81 @@ async def continue_telegram_video_buffer(
                 return
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             prune_telegram_media_cache()
+            if is_public_direct_media_url(item):
+                for attempt in range(2):
+                    headers = {
+                        "User-Agent": "Mozilla/5.0 Chrome/124.0 Safari/537.36",
+                        "Accept-Encoding": "identity",
+                    }
+                    downloaded_bytes = partial.stat().st_size if partial.exists() else 0
+                    if downloaded_bytes > 0:
+                        headers["Range"] = f"bytes={downloaded_bytes}-"
+                    try:
+                        async with httpx.AsyncClient(
+                            follow_redirects=True,
+                            timeout=httpx.Timeout(60, read=60),
+                        ) as public_client:
+                            async with public_client.stream(
+                                "GET",
+                                str(item["url"]),
+                                headers=headers,
+                            ) as response:
+                                if response.status_code == 416:
+                                    known_total = read_telegram_video_buffer_total(metadata)
+                                    if known_total > 0 and downloaded_bytes >= known_total:
+                                        partial.replace(cache_file)
+                                    return
+                                response.raise_for_status()
+                                if downloaded_bytes and response.status_code != 206:
+                                    partial.unlink(missing_ok=True)
+                                    downloaded_bytes = 0
+                                content_range = response.headers.get("content-range", "")
+                                range_match = re.search(r"/(\d+)$", content_range)
+                                if range_match:
+                                    total_bytes = int(range_match.group(1))
+                                else:
+                                    response_bytes = int(response.headers.get("content-length") or 0)
+                                    total_bytes = downloaded_bytes + response_bytes if response_bytes else 0
+                                store_telegram_video_buffer_metadata(
+                                    metadata,
+                                    total_bytes,
+                                    media_duration_seconds(item.get("duration")),
+                                )
+                                mode = "ab" if downloaded_bytes else "wb"
+                                with partial.open(mode) as output:
+                                    async for chunk in response.aiter_bytes(
+                                        TELEGRAM_MEDIA_STREAM_CHUNK_BYTES
+                                    ):
+                                        if job.get("pause_requested"):
+                                            break
+                                        if not chunk:
+                                            continue
+                                        output.write(chunk)
+                                        output.flush()
+                                final_size = partial.stat().st_size if partial.exists() else 0
+                                if (
+                                    not job.get("pause_requested")
+                                    and final_size > 0
+                                    and (total_bytes <= 0 or final_size >= total_bytes)
+                                ):
+                                    partial.replace(cache_file)
+                                    await ensure_browser_compatible_video(cache_file, item)
+                    except httpx.HTTPStatusError as exc:
+                        if (
+                            attempt == 0
+                            and exc.response.status_code in {401, 403, 404, 410}
+                            and await refresh_expired_public_media_item(
+                                row,
+                                media_index,
+                                item,
+                            )
+                        ):
+                            continue
+                        return
+                    except (httpx.HTTPError, OSError, ValueError):
+                        return
+                    break
+                return
             async with telegram_session_lock:
                 client = await open_telegram_client()
                 if not await client.is_user_authorized():
@@ -6828,11 +7581,11 @@ async def serve_authorized_telegram_thumbnail(post_id: int, media_index: int):
         not in {"video", "round_video", "animation", "telegram_video"}
     ):
         raise HTTPException(status_code=404, detail="Обложка не найдена")
-    if not telegram_media_access_enabled:
-        raise HTTPException(status_code=401, detail="Войдите в Telegram через кнопку в окне плюса")
+
+    item = media[media_index]
 
     source_telegram_post_id = telegram_media_source_post_id(
-        media[media_index], row["telegram_post_id"]
+        item, row["telegram_post_id"]
     )
 
     destination = cached_telegram_thumbnail_path(post_id, media_index)
@@ -6842,6 +7595,20 @@ async def serve_authorized_telegram_thumbnail(post_id: int, media_index: int):
     async with lock:
         if destination.exists() and destination.stat().st_size > 0:
             return FileResponse(destination, media_type="image/jpeg")
+        if is_public_direct_media_url(item):
+            generated = await create_public_video_thumbnail(
+                str(item.get("url") or ""),
+                destination,
+            )
+            if generated:
+                return FileResponse(destination, media_type="image/jpeg")
+            if not telegram_media_access_enabled:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Не удалось создать превью из публичного видео",
+                )
+        if not telegram_media_access_enabled:
+            raise HTTPException(status_code=401, detail="Войдите в Telegram через кнопку в окне плюса")
         client: TelegramClient | None = None
         session_lock_acquired = False
         temporary = destination.with_name(f"{destination.stem}.part{destination.suffix}")
