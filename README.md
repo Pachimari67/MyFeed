@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="My Feed logo" width="96">
+</p>
+
 ![My Feed preview](preview.png)
 
 ## English
