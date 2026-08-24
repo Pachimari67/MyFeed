@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup, NavigableString
@@ -171,6 +171,7 @@ MEDIA_FILTER_TYPES = {
 }
 AUDIO_DOCUMENT_EXTENSIONS = {"mp3", "m4a", "aac", "flac", "wav", "ogg", "opus"}
 IMAGE_DOCUMENT_EXTENSIONS = {"avif", "bmp", "jpeg", "jpg", "png", "webp"}
+VIDEO_DOCUMENT_EXTENSIONS = {"avi", "m4v", "mkv", "mov", "mp4", "webm"}
 MEDIA_PROXY_HOSTS = {
     "t.me",
     "www.t.me",
@@ -192,6 +193,7 @@ channels_file_lock = asyncio.Lock()
 hidden_posts_lock = asyncio.Lock()
 hidden_posts: dict[int, dict[str, Any]] = {}
 PUBLIC_COMMENTS_PAGE_CACHE_SECONDS = 300
+PUBLIC_COMMENTS_CACHE_FORMAT_VERSION = 2
 # Telethon stores an SQLite session locally. Opening two clients against the
 # same session at once makes Windows report "database is locked".
 telegram_session_lock = PriorityAsyncLock()
@@ -468,6 +470,11 @@ def repair_document_media_item(item: dict[str, Any]) -> str:
         item["animated_image"] = True
         item["telegram_file"] = True
         return "animation"
+    if extension in VIDEO_DOCUMENT_EXTENSIONS:
+        item["type"] = "video"
+        item["telegram_file"] = True
+        item["format"] = extension.upper()
+        return "video"
     if (
         extension in AUDIO_DOCUMENT_EXTENSIONS
         or str(item.get("name") or "").strip().casefold()
@@ -1832,6 +1839,28 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
         media.append(item)
         seen.add(url)
 
+    # Telegram's current public comment widget keeps vector stickers in a
+    # separate <picture> instead of the older data-webm/data-webp wrapper.
+    # Treat the TGS source as real media so it does not fall through to the
+    # misleading "media unavailable" placeholder.
+    for tgs_sticker in message.select(".tgme_widget_message_tgsticker"):
+        source = tgs_sticker.select_one(
+            'source[type="application/x-tgsticker"][srcset]'
+        )
+        url = source.get("srcset") if source else None
+        if not url or url in seen:
+            continue
+        media.append(
+            {
+                "type": "sticker",
+                "url": url,
+                "format": "TGS",
+                "extension": "tgs",
+                "animated": True,
+            }
+        )
+        seen.add(url)
+
     for video_sticker in message.select(".tgme_widget_message_videosticker"):
         video = video_sticker.select_one("video[src]")
         url = video.get("src") if video else None
@@ -2042,14 +2071,17 @@ def parse_media(message: Any) -> list[dict[str, Any]]:
             )
         )
         is_image = extension in IMAGE_DOCUMENT_EXTENSIONS
+        is_video = extension in VIDEO_DOCUMENT_EXTENSIONS
         item = {
-            "type": "audio" if is_audio else ("photo" if is_image else "document"),
+            "type": (
+                "audio" if is_audio else "photo" if is_image else "video" if is_video else "document"
+            ),
             "url": url,
             "name": title,
         }
-        if is_image:
+        if is_image or is_video:
             # Public embeds only expose the Telegram post URL for attached
-            # image files. serialize_post replaces it with the authenticated
+            # image/video file. serialize_post replaces it with the authenticated
             # local media endpoint when an account is signed in.
             item["telegram_file"] = True
         if is_audio:
@@ -2114,6 +2146,7 @@ TELEGRAM_LAYOUT_MEDIA_SELECTOR = ", ".join(
         ".tgme_widget_message_video_player",
         ".tgme_widget_message_document_wrap",
         ".tgme_widget_message_sticker",
+        ".tgme_widget_message_tgsticker",
         ".tgme_widget_message_videosticker",
         ".tgme_widget_message_poll",
         ".message_media_not_supported_wrap",
@@ -2538,6 +2571,12 @@ def parse_post_context(
     user_colors: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     context: dict[str, Any] = {}
+
+    signature_node = message.select_one(".tgme_widget_message_from_author")
+    if signature_node:
+        signature = signature_node.get_text(" ", strip=True)
+        if signature:
+            context["signature"] = signature
 
     forwarded = message.select_one(".tgme_widget_message_forwarded_from")
     if forwarded:
@@ -3461,7 +3500,10 @@ async def cached_public_comments_page(
                 disk_cache.parent.mkdir(parents=True, exist_ok=True)
                 disk_cache.write_text(
                     json.dumps(
-                        {key: value for key, value in cached.items() if key != "stored_at"},
+                        {
+                            **{key: value for key, value in cached.items() if key != "stored_at"},
+                            "parser_version": PUBLIC_COMMENTS_CACHE_FORMAT_VERSION,
+                        },
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ),
@@ -3474,7 +3516,11 @@ async def cached_public_comments_page(
             try:
                 age = max(0.0, time.time() - disk_cache.stat().st_mtime)
                 stored = json.loads(disk_cache.read_text(encoding="utf-8"))
-                if isinstance(stored, dict) and isinstance(stored.get("items"), list):
+                if (
+                    isinstance(stored, dict)
+                    and stored.get("parser_version") == PUBLIC_COMMENTS_CACHE_FORMAT_VERSION
+                    and isinstance(stored.get("items"), list)
+                ):
                     cached = {
                         "items": stored["items"],
                         "total": int(stored.get("total") or 0),
@@ -3647,7 +3693,10 @@ async def cached_public_comments_page(
                 disk_cache.parent.mkdir(parents=True, exist_ok=True)
                 disk_cache.write_text(
                     json.dumps(
-                        {key: value for key, value in cached.items() if key != "stored_at"},
+                        {
+                            **{key: value for key, value in cached.items() if key != "stored_at"},
+                            "parser_version": PUBLIC_COMMENTS_CACHE_FORMAT_VERSION,
+                        },
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ),
@@ -5362,6 +5411,24 @@ async def logout_telegram_auth() -> dict[str, Any]:
 async def telegram_emoji(emoji_id: str) -> JSONResponse:
     if not re.fullmatch(r"\d{10,24}", emoji_id):
         raise HTTPException(status_code=400, detail="Некорректный ID эмодзи")
+    # Once an emoji has been cached, its metadata must no longer depend on
+    # t.me being reachable.  Previously a transient Telegram failure returned
+    # 502 before the already downloaded local TGS/WebM/WebP could be used.
+    for cached_type in ("tgs", "webm", "webp"):
+        cached_path = CACHE_IMAGES_DIR / f"emoji-{emoji_id}.{cached_type}"
+        if cached_path.exists() and cached_path.stat().st_size > 0:
+            cached_metadata = {
+                "id": emoji_id,
+                "type": cached_type,
+                "emoji": f"/api/telegram-emoji/{emoji_id}/file?type={cached_type}",
+            }
+            cached_preview = CACHE_IMAGES_DIR / f"emoji-{emoji_id}.webp"
+            if cached_type != "webp" and cached_preview.exists() and cached_preview.stat().st_size > 0:
+                cached_metadata["thumb"] = f"/api/telegram-emoji/{emoji_id}/file?type=webp"
+            return JSONResponse(
+                content=cached_metadata,
+                headers={"Cache-Control": "public, max-age=1800"},
+            )
     try:
         async with httpx.AsyncClient(
             headers={
@@ -5392,8 +5459,8 @@ async def telegram_emoji(emoji_id: str) -> JSONResponse:
             result[key] = value
     if not result.get("emoji") and not result.get("thumb"):
         raise HTTPException(status_code=404, detail="Эмодзи не найден")
-    local_source = f"/api/telegram-emoji/{emoji_id}/file"
-    if emoji_type in {"webm", "webp"} and result.get("emoji"):
+    local_source = f"/api/telegram-emoji/{emoji_id}/file?type={emoji_type}"
+    if emoji_type in {"webm", "webp", "tgs"} and result.get("emoji"):
         result["emoji"] = local_source
     elif result.get("thumb"):
         result["thumb"] = local_source
@@ -5404,15 +5471,19 @@ async def telegram_emoji(emoji_id: str) -> JSONResponse:
 
 
 @app.get("/api/telegram-emoji/{emoji_id}/file")
-async def telegram_emoji_file(emoji_id: str) -> FileResponse:
+async def telegram_emoji_file(
+    emoji_id: str,
+    expected_type: str | None = Query(default=None, alias="type", pattern="^(?:webm|webp|tgs)$"),
+) -> FileResponse:
     """Cache custom emoji locally so phones do not depend on Telegram CDN."""
 
     if not re.fullmatch(r"\d{10,24}", emoji_id):
         raise HTTPException(status_code=400, detail="Некорректный ID эмодзи")
+    cached_extensions = (expected_type,) if expected_type else ("webm", "webp", "tgs")
     existing = next(
         (
             path
-            for extension in ("webm", "webp")
+            for extension in cached_extensions
             if (path := CACHE_IMAGES_DIR / f"emoji-{emoji_id}.{extension}").exists()
             and path.stat().st_size > 0
         ),
@@ -5421,7 +5492,11 @@ async def telegram_emoji_file(emoji_id: str) -> FileResponse:
     if existing:
         return FileResponse(
             existing,
-            media_type=mimetypes.guess_type(existing.name)[0] or "application/octet-stream",
+            media_type=(
+                "application/gzip"
+                if existing.suffix.lower() == ".tgs"
+                else mimetypes.guess_type(existing.name)[0] or "application/octet-stream"
+            ),
             headers={"Cache-Control": "public, max-age=604800, immutable"},
         )
 
@@ -5435,15 +5510,17 @@ async def telegram_emoji_file(emoji_id: str) -> FileResponse:
             metadata_response.raise_for_status()
             metadata = metadata_response.json()
             emoji_type = str(metadata.get("type") or "")
+            if emoji_type not in {"webm", "webp", "tgs"}:
+                raise ValueError("unsupported emoji type")
             source_url = str(
                 metadata.get("emoji")
-                if emoji_type in {"webm", "webp"}
+                if emoji_type in {"webm", "webp", "tgs"}
                 else metadata.get("thumb")
                 or ""
             )
             if urlparse(source_url).scheme != "https":
                 raise ValueError("missing emoji source")
-            extension = emoji_type if emoji_type in {"webm", "webp"} else "webp"
+            extension = emoji_type
             media_response = await client.get(source_url)
             media_response.raise_for_status()
             payload = media_response.content
@@ -5463,7 +5540,11 @@ async def telegram_emoji_file(emoji_id: str) -> FileResponse:
         raise HTTPException(status_code=500, detail="Не удалось сохранить эмодзи в кеш") from exc
     return FileResponse(
         destination,
-        media_type=mimetypes.guess_type(destination.name)[0] or "application/octet-stream",
+        media_type=(
+            "application/gzip"
+            if destination.suffix.lower() == ".tgs"
+            else mimetypes.guess_type(destination.name)[0] or "application/octet-stream"
+        ),
         headers={"Cache-Control": "public, max-age=604800, immutable"},
     )
 
@@ -5504,8 +5585,6 @@ def add_reply_thumbnail_fallback(context: dict[str, Any]) -> None:
     already in the local feed and can be fetched through the signed-in
     session instead.
     """
-    if not telegram_media_access_enabled:
-        return
     reply = context.get("reply") if isinstance(context, dict) else None
     if not isinstance(reply, dict) or not reply.get("thumbnail_url"):
         return
@@ -5518,6 +5597,14 @@ def add_reply_thumbnail_fallback(context: dict[str, Any]) -> None:
     try:
         telegram_post_id = int(path_parts[1])
     except (TypeError, ValueError):
+        return
+    # This public endpoint refreshes the short-lived Telegram CDN link on
+    # demand and therefore works after filtering/re-rendering even when the
+    # user has not connected a Telegram account.
+    reply["thumbnail_fallback_url"] = (
+        f"/api/reply-thumbnail?url={quote(reply_url, safe='')}"
+    )
+    if not telegram_media_access_enabled:
         return
     with closing(db_connect()) as db:
         referenced = db.execute(
@@ -5539,12 +5626,12 @@ def add_reply_thumbnail_fallback(context: dict[str, Any]) -> None:
     for media_index, item in enumerate(referenced_media):
         media_type = str(item.get("type") or "")
         if media_type in {"photo", "sticker"}:
-            reply["thumbnail_fallback_url"] = (
+            reply["thumbnail_authenticated_url"] = (
                 f"/api/posts/{referenced['id']}/media/{media_index}/file"
             )
             return
         if media_type in {"video", "round_video", "animation"}:
-            reply["thumbnail_fallback_url"] = (
+            reply["thumbnail_authenticated_url"] = (
                 f"/api/posts/{referenced['id']}/media/{media_index}/thumbnail"
             )
             return
@@ -5616,6 +5703,9 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
         # the scrolling feed feel frozen. The authenticated session is used
         # only when Telegram's public page gives us a post link instead of a
         # media URL (large/unsupported video and music cards).
+        source_url = str(item.get("url") or "")
+        source_host = (urlparse(source_url).hostname or "").casefold()
+        needs_telegram_account = bool(item.get("telegram_file")) or source_host in TELEGRAM_HOSTS
         needs_authorized_media = (
             telegram_media_access_enabled
             and media_type in DIRECT_TELEGRAM_MEDIA_TYPES
@@ -5627,7 +5717,7 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
                     "voice",
                     "audio",
                 }
-                or bool(item.get("telegram_file"))
+                or needs_telegram_account
                 or not str(item.get("url") or "").startswith("https://")
             )
         )
@@ -5638,11 +5728,25 @@ def serialize_post(row: sqlite3.Row) -> dict[str, Any]:
                 item["playable"] = True
             if media_type == "telegram_video":
                 item["type"] = "video"
-        elif media_type == "photo" and item.get("telegram_file"):
+        elif media_type in {"photo", "video", "round_video", "animation", "sticker"} and needs_telegram_account:
             # Without a signed-in account Telegram exposes only a post page,
-            # not the image bytes. Keep the honest file card instead of a
-            # broken <img> element.
+            # not the media bytes. Keep the honest authorization file card
+            # instead of rendering a broken image/video element.
             item["type"] = "document"
+            media_type = "document"
+        elif media_type == "photo" and is_public_direct_media_url(item):
+            # Feed cards use a stable same-origin URL. It transparently
+            # refreshes Telegram's expiring CDN token and survives a filter
+            # re-render without leaving a broken image icon.
+            item["display_url"] = (
+                f"/api/posts/{row['id']}/media/{media_index}/preview"
+            )
+        if needs_telegram_account:
+            item["telegram_post_url"] = (
+                source_url if source_host in TELEGRAM_HOSTS else str(row["original_url"] or "")
+            )
+            if not needs_authorized_media:
+                item["auth_required"] = True
         if (
             telegram_media_access_enabled
             and media_type in {"photo", "video", "round_video", "animation", "sticker"}
@@ -5799,6 +5903,14 @@ def append_post_filters(
                 f"AND LOWER(json_extract(media.value, '$.extension')) IN ({placeholders}))"
             )
             parameters.extend(extensions)
+        if "video" in selected_media:
+            extensions = sorted(VIDEO_DOCUMENT_EXTENSIONS)
+            placeholders = ", ".join("?" for _ in extensions)
+            media_clauses.append(
+                "(json_extract(media.value, '$.type') = 'document' "
+                f"AND LOWER(json_extract(media.value, '$.extension')) IN ({placeholders}))"
+            )
+            parameters.extend(extensions)
         if "file" in selected_media:
             # Include old cached attachments whose public Telegram card used
             # the audio icon despite a non-audio extension.
@@ -5907,6 +6019,10 @@ def read_post_page(
     result = {
         "items": [serialize_post(row) for row in page_rows],
         "next_cursor": encode_post_cursor(page_rows[-1], sort_key) if has_more and page_rows else None,
+        # A selected channel can fetch one older Telegram post after reaching
+        # the local end. Keep a cursor for that last visible row even when the
+        # current SQLite page itself has no additional local row yet.
+        "continuation_cursor": encode_post_cursor(page_rows[-1], sort_key) if page_rows else cursor,
     }
     if cursor is None:
         result["excluded_count"] = excluded_count
@@ -6631,7 +6747,8 @@ def load_telegram_video_context(
     if media_index < 0 or media_index >= len(media):
         raise HTTPException(status_code=404, detail="Медиафайл не найден")
     item = media[media_index]
-    if str(item.get("type") or "") not in {
+    media_type = repair_document_media_item(item)
+    if media_type not in {
         "video",
         "round_video",
         "telegram_video",
@@ -7575,6 +7692,8 @@ async def serve_authorized_telegram_thumbnail(post_id: int, media_index: int):
     if not row:
         raise HTTPException(status_code=404, detail="Пост не найден")
     media = json.loads(row["media_json"])
+    if 0 <= media_index < len(media) and isinstance(media[media_index], dict):
+        repair_document_media_item(media[media_index])
     if (
         media_index >= len(media)
         or media[media_index].get("type")
@@ -8050,6 +8169,120 @@ async def proxy_image(
     if content_length := response.headers.get("content-length"):
         headers["Content-Length"] = content_length
     return StreamingResponse(stream_image(), media_type=content_type, headers=headers)
+
+
+@app.get("/api/posts/{post_id}/media/{media_index}/preview")
+async def serve_public_post_image_preview(post_id: int, media_index: int):
+    """Proxy a post image and refresh an expired public Telegram CDN URL."""
+
+    if media_index < 0:
+        raise HTTPException(status_code=404, detail="Изображение не найдено")
+    with closing(db_connect()) as db:
+        row = db.execute(
+            """
+            SELECT p.id, p.telegram_post_id, p.media_json, c.username
+            FROM posts p
+            JOIN channels c ON c.id = p.channel_id
+            WHERE p.id = ?
+            """,
+            (post_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Пост не найден")
+    try:
+        media = json.loads(row["media_json"] or "[]")
+    except (json.JSONDecodeError, TypeError):
+        media = []
+    if (
+        media_index >= len(media)
+        or not isinstance(media[media_index], dict)
+        or media[media_index].get("type") != "photo"
+    ):
+        raise HTTPException(status_code=404, detail="Изображение не найдено")
+
+    item = media[media_index]
+    try:
+        return await proxy_image(str(item.get("url") or ""))
+    except HTTPException:
+        if not await refresh_expired_public_media_item(row, media_index, item):
+            raise
+    return await proxy_image(str(item.get("url") or ""))
+
+
+@app.get("/api/reply-thumbnail")
+async def serve_public_reply_thumbnail(
+    url: str = Query(..., min_length=8, max_length=1000),
+):
+    """Resolve a fresh thumbnail for a Telegram reply preview."""
+
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").casefold()
+    parts = [part for part in parsed.path.split("/") if part]
+    if (
+        parsed.scheme != "https"
+        or hostname not in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+        or len(parts) < 2
+        or not USERNAME_RE.fullmatch(parts[0].lstrip("@"))
+    ):
+        raise HTTPException(status_code=400, detail="Недопустимая ссылка на ответ")
+    try:
+        telegram_post_id = int(parts[1])
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Недопустимая ссылка на ответ") from exc
+
+    snapshot = await fetch_public_post_snapshot(
+        parts[0].lstrip("@"),
+        telegram_post_id,
+    )
+    if not snapshot:
+        raise HTTPException(status_code=404, detail="Превью ответа не найдено")
+    source = ""
+    for item in snapshot.get("media", []):
+        if not isinstance(item, dict):
+            continue
+        media_type = str(item.get("type") or "")
+        extension = str(item.get("extension") or "").casefold()
+        if media_type in {"photo", "sticker"} and extension != "tgs":
+            source = str(item.get("url") or "")
+        elif media_type in {"video", "round_video", "animation"}:
+            source = str(item.get("poster") or "")
+        if source:
+            break
+    if not source:
+        raise HTTPException(status_code=404, detail="Превью ответа не найдено")
+    return await proxy_image(source)
+
+
+@app.get("/api/tgs-proxy")
+async def proxy_tgs_sticker(
+    url: str = Query(..., min_length=8, max_length=4000),
+) -> Response:
+    """Fetch a Telegram vector sticker for lazy in-browser Lottie rendering."""
+
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").casefold()
+    is_telegram_cdn = hostname.endswith(".telesco.pe") or hostname.endswith(
+        ".telegram-cdn.org"
+    )
+    if parsed.scheme != "https" or not is_telegram_cdn:
+        raise HTTPException(status_code=400, detail="Недопустимая ссылка на стикер")
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=30,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://t.me/"},
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Не удалось загрузить стикер") from exc
+    if not response.content or len(response.content) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=502, detail="Telegram вернул некорректный стикер")
+    return Response(
+        content=response.content,
+        media_type="application/x-tgsticker",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/api/posts/{post_id}/comments/preview")

@@ -12,7 +12,7 @@
   </script>
   <title>Моя лента</title>
   <link id="appFavicon" rel="icon" type="image/svg+xml" href="/static/app-icon-dark.svg?v=feed-tab-plane-803">
-  <link rel="stylesheet" href="/static/styles.css?v=cache-dialog-repair-830">
+  <link rel="stylesheet" href="/static/styles.css?v=mobile-player-feed-866">
 </head>
 <body>
   <main class="layout">
@@ -414,6 +414,9 @@
   <button class="scroll-top" id="scrollTopButton" type="button" aria-label="Наверх" title="Наверх">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>
   </button>
+  <button class="scroll-top feed-reply-return" id="feedReplyReturnButton" type="button" aria-label="Вернуться к исходному посту" title="Вернуться к исходному посту">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5 3.5 12 9 17.5M4 12h9.2a6.3 6.3 0 0 1 6.3 6.3"/></svg>
+  </button>
 
   <div class="toast-notice" id="toastNotice" role="status" aria-live="polite"></div>
   <div class="post-hide-undo" id="postHideUndo" role="status" aria-live="polite">
@@ -439,17 +442,12 @@
         </a>
         <div class="post-meta">
           <a class="channel-title" target="_blank" rel="noopener"></a>
-          <time></time>
+          <div class="post-meta-details">
+            <time></time>
+            <span class="post-signature"></span>
+          </div>
         </div>
         <span class="views" aria-label="Просмотры"></span>
-        <div class="post-actions post-header-actions">
-          <button class="post-action copy-link" type="button" aria-label="Скопировать ссылку на пост" title="Скопировать ссылку на пост">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15M14 11a5 5 0 0 0-7.07 0l-2 2A5 5 0 0 0 12 20.07l1.15-1.15"/></svg>
-          </button>
-          <button class="post-action favorite-button" type="button" aria-label="Добавить в закладки" aria-pressed="false" title="Добавить в закладки">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V22l-6-4-6 4V3.8Z"/></svg>
-          </button>
-        </div>
       </header>
       <div class="post-context"></div>
       <div class="post-text"></div>
@@ -486,6 +484,24 @@
   </div>
 
   <div class="channel-context-menu post-context-menu hidden" id="postContextMenu" role="menu" aria-label="Действия с постом">
+    <button class="channel-context-action post-context-action" id="postContextCopyLink" type="button" role="menuitem">
+      <span class="post-context-action-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M9.5 14.5 14.5 9M7.2 17.6l-1 .9a3.5 3.5 0 0 1-5-5l3.2-3.2a3.5 3.5 0 0 1 5 0M16.8 6.4l1-.9a3.5 3.5 0 1 1 5 5l-3.2 3.2a3.5 3.5 0 0 1-5 0"/></svg>
+      </span>
+      <span class="post-context-action-copy">
+        <strong>Копировать ссылку</strong>
+        <small>Ссылка на публикацию</small>
+      </span>
+    </button>
+    <button class="channel-context-action post-context-action post-context-favorite-action" id="postContextFavorite" type="button" role="menuitem">
+      <span class="post-context-action-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V22l-6-4-6 4V3.8Z"/></svg>
+      </span>
+      <span class="post-context-action-copy">
+        <strong id="postContextFavoriteTitle">Добавить в закладки</strong>
+        <small id="postContextFavoriteHint">Сохранить публикацию</small>
+      </span>
+    </button>
     <button class="channel-context-action post-context-action post-context-copy-discussion hidden" id="postContextCopyDiscussion" type="button" role="menuitem">
       <span class="post-context-action-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M9.5 14.5 14.5 9M7.2 17.6l-1 .9a3.5 3.5 0 0 1-5-5l3.2-3.2a3.5 3.5 0 0 1 5 0M16.8 6.4l1-.9a3.5 3.5 0 1 1 5 5l-3.2 3.2a3.5 3.5 0 0 1-5 0"/></svg>
@@ -509,7 +525,7 @@
   <div class="comment-context-menu hidden" id="commentContextMenu" role="menu" aria-label="Действия с комментарием"></div>
   <div class="comment-profile-menu hidden" id="commentProfileMenu" role="menu" aria-label="Действия с профилем"></div>
 
-  <script src="/static/i18n.js?v=cache-dialog-i18n-831" defer></script>
-  <script src="/static/app.js?v=cache-dialog-i18n-831" defer></script>
+  <script src="/static/i18n.js?v=telegram-auth-media-865" defer></script>
+  <script src="/static/app.js?v=mobile-player-feed-866" defer></script>
 </body>
 </html>

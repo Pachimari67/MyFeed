@@ -1032,6 +1032,8 @@ input, textarea, [contenteditable="true"],
 }
 .scroll-top:hover { background: rgba(137, 68, 23, .84); filter: brightness(1.08); }
 .scroll-top svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.feed-reply-return { z-index: 31; }
+.feed-reply-return svg { width: 23px; height: 23px; }
 .scroll-top.nudging { animation: scroll-top-nudge .42s cubic-bezier(.22, .82, .34, 1); }
 .scroll-top.exiting {
   pointer-events: none;
@@ -1241,49 +1243,6 @@ input, textarea, [contenteditable="true"],
   .post-hide-undo button { padding: 0 9px; }
   .post-hide-undo button svg { display: none; }
 }
-.toast-notice.copy-easter-shake {
-  transform-origin: center;
-  animation: easter-copy-toast-shake var(--shake-speed, 160ms) linear infinite;
-}
-.toast-notice.copy-easter-danger {
-  border-color: #ff3838;
-  box-shadow: 0 0 0 2px rgba(255, 32, 32, .4), 0 12px 30px rgba(0, 0, 0, .42);
-}
-.toast-notice.copy-easter-shattering {
-  opacity: 0;
-  transition: none;
-}
-.copy-toast-shatter {
-  position: fixed;
-  z-index: 255;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.copy-toast-shard {
-  position: fixed;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  overflow: hidden;
-  padding: 8px 12px;
-  color: var(--text);
-  background: rgba(20, 17, 15, .94);
-  border: 1px solid #ff3838;
-  border-radius: 14px;
-  box-shadow: 0 0 0 2px rgba(255, 32, 32, .4), 0 12px 30px rgba(0, 0, 0, .42);
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  will-change: transform, opacity;
-}
-.copy-toast-shard .toast-notice-copy { max-width: min(260px, calc(100vw - 94px)); }
-.copy-toast-shatter.burst .copy-toast-shard {
-  animation: copy-toast-shard-flight 680ms cubic-bezier(.16, .72, .25, 1) var(--shard-delay, 0ms) both;
-}
-
 .sahur-easter {
   position: fixed;
   inset: 0;
@@ -1718,9 +1677,28 @@ input, textarea, [contenteditable="true"],
 .post-meta { min-width: 0; flex: 1; display: grid; gap: 3px; }
 .channel-title { overflow: hidden; color: var(--text); font-size: 14px; font-weight: 720; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .post-meta time { color: var(--muted); font-size: 12px; }
+.post-meta-details { min-width: 0; display: flex; align-items: center; gap: 5px; }
+.post-meta-details time { flex: 0 0 auto; }
+.post-signature {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.post-signature::before { content: "·"; margin-right: 5px; color: var(--muted); }
 .views { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; color: #89918f; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .views:empty { display: none; }
-.views svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .88; }
+.views svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .88; transform-origin: center; transition: color .45s ease, filter .45s ease; }
+.views[role="button"] { cursor: default; outline: 0; }
+.views[role="button"]:focus-visible svg { color: var(--accent); }
+.views.view-easter-tap svg { animation: view-easter-tap 150ms ease-out; }
+.views.view-easter-stage-1 svg { --view-shake: 1px; --view-rotation: .45deg; --view-speed: 150ms; color: #e36a61; filter: drop-shadow(0 0 2px rgba(255, 55, 55, .32)); }
+.views.view-easter-stage-2 svg { --view-shake: 2px; --view-rotation: .9deg; --view-speed: 105ms; color: #f04444; filter: drop-shadow(0 0 4px rgba(255, 35, 35, .55)); }
+.views.view-easter-stage-3 svg,
+.views.view-easter-stage-4 svg { --view-shake: 3px; --view-rotation: 1.5deg; --view-speed: 70ms; color: #ff2525; filter: drop-shadow(0 0 7px rgba(255, 20, 20, .78)); }
+.views[class*="view-easter-stage-"] svg { animation: view-easter-eye-shake var(--view-speed) linear infinite; }
 .post-context { display: grid; gap: 8px; padding: 0 20px 14px; }
 .post-context:empty { display: none; }
 .context-block {
@@ -1742,6 +1720,7 @@ a.context-block:hover { background: var(--accent-dark); }
   align-items: center;
   column-gap: 12px;
   border-left-color: var(--reply-accent);
+  -webkit-touch-callout: none;
 }
 .reply-context .context-label { color: var(--reply-accent); }
 .context-thumbnail { width: 42px; height: 42px; object-fit: cover; border-radius: 8px; }
@@ -2185,13 +2164,19 @@ button.telegram-poll-option:disabled { cursor: wait; opacity: .68; }
   aspect-ratio: 1 / 1;
 }
 .post-media .sticker-frame img.media-deferred,
-.post-media .sticker-frame video.media-deferred { width: min(280px, 100%); height: min(280px, 65vw); min-height: 190px; aspect-ratio: 1; }
+.post-media .sticker-frame video.media-deferred,
+.post-media .sticker-frame .telegram-tgs-sticker { width: min(280px, 100%); height: min(280px, 65vw); min-height: 190px; aspect-ratio: 1; }
 .post-media .round-video-frame video.media-deferred { aspect-ratio: 1; }
 .voice-frame audio.media-deferred { opacity: .55; cursor: progress; }
 .sticker-frame { display: grid; align-items: center; justify-items: start; gap: 10px; min-height: 190px; padding: 14px 18px 18px; background: var(--surface); }
 .sticker-heading { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .post-media .sticker-frame img,
-.post-media .sticker-frame video { width: min(280px, 100%); max-height: 340px; display: block; object-fit: contain; object-position: left center; background: transparent; }
+.post-media .sticker-frame video,
+.post-media .sticker-frame .telegram-tgs-sticker { width: min(280px, 100%); max-height: 340px; display: block; object-fit: contain; object-position: left center; background: transparent; }
+.telegram-tgs-sticker,
+.telegram-tgs-sticker-lottie,
+.telegram-tgs-sticker-lottie > svg { display: block; width: 100%; height: 100%; }
+.telegram-tgs-sticker { overflow: hidden; }
 .voice-frame {
   min-height: 74px;
   display: grid;
@@ -2729,6 +2714,73 @@ body.comments-open .voice-top-player { top: 64px; }
   font-size: 11px;
   font-weight: 650;
 }
+.telegram-media-auth-actions {
+  position: absolute;
+  z-index: 5;
+  right: 10px;
+  bottom: 9px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.telegram-media-auth-action {
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: #fff4e9;
+  background: rgba(20, 17, 15, .88);
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 9px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 720;
+  line-height: 1.1;
+  text-decoration: none;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.telegram-media-auth-action:hover { color: var(--accent); border-color: rgba(255, 159, 67, .5); }
+.telegram-media-auth-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.telegram-media-auth-login {
+  color: #26170d;
+  background: var(--accent);
+  border-color: transparent;
+}
+.telegram-media-auth-login:hover { color: #1c110a; background: #ffb36e; border-color: transparent; }
+.telegram-media-auth-action svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.telegram-media-auth-login svg { fill: currentColor; }
+.telegram-media-auth-open svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.telegram-media-auth-actions.compact {
+  position: static;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.telegram-media-auth-actions.compact .telegram-media-auth-action { width: 34px; padding: 0; }
+.telegram-media-auth-actions.compact .telegram-media-auth-action span { display: none; }
+.telegram-auth-media :is(.telegram-media-loader, .comment-video-progress) { display: none !important; }
+.voice-frame.audio-unavailable { grid-template-columns: 46px minmax(0, 1fr) auto; }
+.audio-message.audio-unavailable { grid-template-columns: 42px minmax(0, 1fr) auto; }
+.voice-frame.audio-unavailable > .telegram-media-auth-actions { grid-column: 3; grid-row: 1 / -1; }
 .external-link-preview {
   min-width: 0;
   display: grid;
@@ -2906,9 +2958,33 @@ body.comments-open .voice-top-player { top: 64px; }
   font-size: 22px;
   font-weight: 800;
 }
+.document-icon svg {
+  width: 23px;
+  height: 23px;
+  fill: currentColor;
+}
 .document-body { min-width: 0; display: grid; gap: 3px; }
 .document-body strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .document-body span { color: var(--muted); font-size: 11px; }
+.document-frame.telegram-auth-required { cursor: pointer; }
+.document-frame.telegram-auth-required .document-icon { color: #2a1303; }
+.document-frame.telegram-auth-required .document-body > span:not(.document-auth-details) {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.document-frame.telegram-auth-required .document-auth-details { color: var(--muted); }
+.document-frame.telegram-auth-required > .telegram-media-auth-actions { margin-left: auto; }
+@media (max-width: 520px), (pointer: coarse) and (max-width: 920px) {
+  .telegram-media-auth-actions { right: 7px; bottom: 7px; left: 7px; gap: 5px; }
+  .telegram-media-auth-action { min-height: 32px; padding: 0 8px; font-size: 10px; }
+  .telegram-media-auth-open span { display: none; }
+  .document-frame.telegram-auth-required { gap: 8px; padding-right: 10px; }
+}
+@media (hover: none) {
+  .telegram-media-auth-open:hover { color: #fff4e9; border-color: rgba(255, 255, 255, .14); }
+  .telegram-media-auth-login:hover { color: #26170d; background: var(--accent); border-color: transparent; }
+}
 .video-expand {
   position: absolute;
   z-index: 2;
@@ -2946,13 +3022,35 @@ body.comments-open .voice-top-player { top: 64px; }
   background-repeat: repeat-x;
   animation: initial-skeleton-wave 1.5s linear infinite;
 }
+.tg-custom-emoji.loading > .tg-standard-emoji,
+.tg-custom-emoji[data-emoji-hydration-queued="true"] > .tg-standard-emoji { opacity: 0; }
 .tg-custom-emoji > img,
 .tg-custom-emoji > video {
+  grid-area: 1 / 1;
   width: 100%;
   height: 100%;
   display: block;
   object-fit: contain;
   background: transparent;
+}
+.tg-custom-emoji-static {
+  position: relative;
+  z-index: 0;
+}
+.tg-custom-emoji-lottie {
+  position: relative;
+  z-index: 1;
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tg-custom-emoji-lottie > svg {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
 }
 .tg-standard-emoji {
   width: 1.25em;
@@ -4393,7 +4491,8 @@ button.comment-avatar-link:focus { outline: 0; }
 }
 .comment-bubble.sticker-comment .sticker-heading { display: none; }
 .comment-bubble.sticker-comment .sticker-frame img,
-.comment-bubble.sticker-comment .sticker-frame video {
+.comment-bubble.sticker-comment .sticker-frame video,
+.comment-bubble.sticker-comment .sticker-frame .telegram-tgs-sticker {
   width: min(280px, calc(100vw - 150px));
   max-width: 100%;
   max-height: 340px;
@@ -4403,7 +4502,8 @@ button.comment-avatar-link:focus { outline: 0; }
   border-radius: 14px;
 }
 .comment-bubble.reply-sticker-comment .sticker-frame img,
-.comment-bubble.reply-sticker-comment .sticker-frame video {
+.comment-bubble.reply-sticker-comment .sticker-frame video,
+.comment-bubble.reply-sticker-comment .sticker-frame .telegram-tgs-sticker {
   width: min(220px, calc(100vw - 190px));
 }
 .comment-sticker-format,
@@ -5501,16 +5601,15 @@ html body .voice-frame .voice-waveform.has-waveform > span.played {
   from { opacity: .3; transform: translateY(4px) scale(.74); }
   to { opacity: 1; transform: translateY(-4px) scale(1); }
 }
-@keyframes easter-copy-toast-shake {
-  0%, 100% { transform: translate(-50%, 0) rotate(0); }
-  20% { transform: translate(calc(-50% - var(--shake-distance)), var(--shake-distance)) rotate(calc(0deg - var(--shake-rotation))); }
-  40% { transform: translate(calc(-50% + var(--shake-distance)), calc(0px - var(--shake-distance))) rotate(var(--shake-rotation)); }
-  60% { transform: translate(calc(-50% - var(--shake-distance)), calc(0px - var(--shake-distance))) rotate(calc(0deg - var(--shake-rotation))); }
-  80% { transform: translate(calc(-50% + var(--shake-distance)), var(--shake-distance)) rotate(var(--shake-rotation)); }
+@keyframes view-easter-tap {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(.88); }
 }
-@keyframes copy-toast-shard-flight {
-  0% { opacity: 1; transform: translate3d(0, 0, 0) rotate(0) scale(1); }
-  100% { opacity: 0; transform: translate3d(var(--shard-x), var(--shard-y), 0) rotate(var(--shard-rotation)) scale(.72); }
+@keyframes view-easter-eye-shake {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  25% { transform: translate(calc(0px - var(--view-shake)), var(--view-shake)) rotate(calc(0deg - var(--view-rotation))); }
+  50% { transform: translate(var(--view-shake), calc(0px - var(--view-shake))) rotate(var(--view-rotation)); }
+  75% { transform: translate(calc(0px - var(--view-shake)), calc(0px - var(--view-shake))) rotate(calc(0deg - var(--view-rotation))); }
 }
 @keyframes sahur-scene-flash {
   0% { opacity: 0; }
@@ -5678,7 +5777,8 @@ html.touch-device body.post-preview-open .voice-top-player { top: 64px; }
     max-width: 100%;
   }
   .comment-bubble.reply-sticker-comment .sticker-frame img,
-  .comment-bubble.reply-sticker-comment .sticker-frame video {
+  .comment-bubble.reply-sticker-comment .sticker-frame video,
+  .comment-bubble.reply-sticker-comment .sticker-frame .telegram-tgs-sticker {
     width: min(240px, 100%);
   }
   .external-link-preview { grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 7px; }
@@ -6686,6 +6786,14 @@ body.comments-open .filter-menu { z-index: 121; }
   stroke-width: 1.7;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.post-context-menu .post-context-favorite-action.active .post-context-action-icon {
+  color: #ffc07b;
+  background: rgba(245, 160, 82, .18);
+  border-color: rgba(245, 160, 82, .28);
+}
+.post-context-menu .post-context-favorite-action.active .post-context-action-icon svg {
+  fill: currentColor;
 }
 .post-context-menu .post-context-action-copy {
   min-width: 0;
@@ -8511,6 +8619,22 @@ body.comments-open .feed-mode-toggle .more-toggle.active:not([aria-expanded="tru
     justify-self: center;
     margin: 0;
   }
+  .photo-viewer.soft-fullscreen .photo-viewer-stage,
+  .photo-viewer.soft-fullscreen .photo-viewer-transform,
+  .photo-viewer.mobile-fullscreen-entering .photo-viewer-stage,
+  .photo-viewer.mobile-fullscreen-entering .photo-viewer-transform {
+    width: 100%;
+    height: 100%;
+  }
+  .photo-viewer.soft-fullscreen .photo-viewer-stage video,
+  .photo-viewer.mobile-fullscreen-entering .photo-viewer-stage video {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    object-position: center;
+  }
   .photo-viewer-nav { width: 38px; height: 46px; }
   .photo-viewer-nav svg { width: 26px; height: 26px; }
 }
@@ -8818,11 +8942,6 @@ body.comments-open .feed-mode-toggle .more-toggle.active:not([aria-expanded="tru
 ::view-transition-old(root) { z-index: 1; }
 ::view-transition-new(root) { z-index: 2; }
 html.theme-circle-transition::view-transition-group(root) {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: var(--theme-transition-width, 100vw);
-  height: var(--theme-transition-height, 100vh);
   overflow: clip;
   transform: none !important;
 }
@@ -8867,4 +8986,181 @@ html.theme-circle-transition::view-transition-new(root) {
   .feed-mode-toggle .more-toggle { border-radius: 0; }
   .header-tools-toggle .header-tool-button { border-radius: 0; }
   .header-tools-toggle .header-tool-button:last-child { border-radius: 0 13px 13px 0; }
+}
+
+/* Phones have no real hover state. Chromium otherwise keeps the last tapped
+   icon highlighted until another element is touched, which looks like a
+   permanently selected control. Active/expanded states remain untouched. */
+@media (hover: none), (pointer: coarse) {
+  html.touch-device .tab:hover:not(.active),
+  html.touch-device .tab-add-channel:hover,
+  html.touch-device .page-refresh:hover,
+  html.touch-device .filter-button:hover:not([aria-expanded="true"]),
+  html.touch-device .feed-filter-options-button:hover:not([aria-expanded="true"]) {
+    color: var(--muted);
+    background: transparent;
+    border-color: var(--line);
+    filter: none;
+    box-shadow: none;
+  }
+
+  html.touch-device .post-action:hover {
+    color: var(--muted);
+    background: transparent;
+    filter: none;
+  }
+  html.touch-device .favorite-button.active:hover,
+  html.touch-device .copy-link.copied:hover { color: var(--accent); }
+  html.touch-device .post-comments-bar:hover {
+    color: #e8b98c;
+    background: transparent;
+  }
+  html.touch-device button.post-reaction:hover:not(:disabled) { background: #29231e; }
+  html.touch-device button.comment-reaction:hover:not(:disabled) { background: #382f28; }
+  html.touch-device .external-link-preview:hover { background: #3a332b; }
+  html.touch-device .comment-reply.clickable:hover { filter: none; }
+  html.touch-device a.context-block:hover { background: #120f0d; }
+  html.touch-device :is(.filter-reset-button, .filter-word-ban-button):hover { filter: none; }
+  html.touch-device .filter-reset-button:hover { background: transparent; }
+  html.touch-device .filter-word-ban-button:hover { background: #241c17; }
+  html.touch-device :is(.scroll-top, .comments-scroll-top):hover {
+    color: #ffd0a1;
+    background: rgba(111, 55, 20, .79);
+    border-color: rgba(255, 159, 67, .38);
+    filter: none;
+  }
+  html.touch-device .channel-strip-nav:hover { color: var(--text); }
+
+  html.touch-device .comments-close:hover { color: var(--muted); background: var(--comments-bar-surface); }
+  html.touch-device .comments-close:hover::before,
+  html.touch-device .comments-composer-icon:hover::before { background: transparent; }
+  html.touch-device :is(.comments-copy-link, .comments-refresh, .comments-sort-button, .comments-search-toggle):hover:not([aria-expanded="true"]):not(.active) {
+    color: #f1f4f4;
+    background: transparent;
+    filter: none;
+  }
+  html.touch-device .comments-composer-icon:hover:not([aria-expanded="true"]) {
+    color: inherit;
+    background: transparent;
+  }
+  html.touch-device .comments-composer-send:not(:disabled):hover { color: #ffd0a1; }
+  html.touch-device .comments-composer-send:not(:disabled):hover::before { background: #6f3714; }
+
+  html.touch-device :is(
+    .more-menu .menu-card-action,
+    .settings-menu button,
+    .channel-context-menu .menu-card-action,
+    .comment-context-menu .menu-card-action,
+    .comment-profile-menu .menu-card-action,
+    .post-context-menu .post-context-action,
+    .comments-sort-menu button,
+    .comments-attach-menu button,
+    .comments-emoji-menu button
+  ):hover:not(.active):not([aria-checked="true"]) {
+    color: inherit;
+    background: transparent;
+    border-color: transparent;
+    outline: 0;
+    filter: none;
+  }
+  html.touch-device :is(
+    .more-menu .menu-card-action,
+    #channelContextMenu .menu-card-action,
+    .comment-context-menu .menu-card-action,
+    .comment-profile-menu .menu-card-action
+  ):hover:not(.active) .menu-card-icon {
+    color: #f3a06d;
+    background: rgba(245, 160, 82, .1);
+    border-color: rgba(245, 160, 82, .14);
+  }
+  html.touch-device .post-context-menu .post-context-action:hover:not(.active) .post-context-action-icon {
+    color: #f3a06d;
+    background: rgba(245, 160, 82, .1);
+    border-color: rgba(245, 160, 82, .14);
+  }
+  html.touch-device .settings-menu button:hover .settings-menu-icon {
+    color: #ffc184;
+    background: rgba(245, 160, 82, .12);
+    border-color: rgba(245, 160, 82, .18);
+  }
+  html.touch-device .filter-option:hover:not(:has(input:checked)) {
+    color: #d8cec5;
+    background: #241c17;
+    border-color: transparent;
+  }
+  html.touch-device .settings-menu .settings-square-button:hover:not([aria-expanded="true"]) {
+    color: #b7aaa0;
+    background: rgba(255, 255, 255, .035);
+    border-color: rgba(255, 255, 255, .075);
+  }
+
+  html.touch-device :is(.video-play-overlay, .round-video-play):hover {
+    color: inherit;
+    filter: none;
+    transform: translate(-50%, -50%);
+  }
+  html.touch-device .telegram-video-preview:hover .telegram-video-play { transform: translate(-50%, -50%); }
+  html.touch-device :is(.video-expand, .video-download-control, .video-file-download):hover {
+    color: inherit;
+    border-color: rgba(255, 255, 255, .22);
+    filter: none;
+  }
+  html.touch-device :is(.photo-viewer-nav, .photo-viewer-controls button):hover:not(:disabled) {
+    color: #fff4e9;
+    background: transparent;
+    filter: none;
+  }
+
+  html.touch-device .comment-date { font-size: 10px; }
+  html.touch-device .comment-text-meta-row { gap: 4px; }
+  html.touch-device .comment-text-meta-row .comment-text { padding-left: 9px; }
+  html.touch-device .comment-text-meta-row .comment-footer {
+    align-self: flex-end;
+    margin-top: auto;
+    padding-right: 6px;
+  }
+  html.touch-device .comment-text-meta-row .comment-date { align-self: flex-end; }
+
+  html.touch-device .post-card.local-target {
+    animation-name: mobile-local-target-pulse;
+  }
+}
+
+@keyframes mobile-local-target-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 0 rgba(245, 160, 82, 0); }
+  50% { box-shadow: inset 0 0 0 3px rgba(245, 160, 82, .92), inset 0 0 24px rgba(245, 160, 82, .23); }
+}
+
+@media (hover: none), (pointer: coarse) {
+  html.touch-device:root[data-theme="light"] button.post-reaction:hover:not(:disabled) { background: #eee0d3; }
+  html.touch-device:root[data-theme="light"] button.comment-reaction:hover:not(:disabled) { background: #efdcca; }
+  html.touch-device:root[data-theme="light"] .post-action:hover { color: #594438; background: transparent; }
+  html.touch-device:root[data-theme="light"] .post-comments-bar:hover { color: #563f31; background: transparent; }
+  html.touch-device:root[data-theme="light"] .feed-filter-options-button:hover:not([aria-expanded="true"]) {
+    color: #665246;
+    background: #f7f0e9;
+    border-color: #dfd0c3;
+  }
+  html.touch-device:root[data-theme="light"] :is(.comments-copy-link, .comments-refresh, .comments-sort-button, .comments-search-toggle):hover:not([aria-expanded="true"]):not(.active) {
+    color: #594438;
+    background: transparent;
+  }
+  html.touch-device:root[data-theme="light"] .comments-close:hover { color: #594438; background: var(--comments-bar-surface); }
+  html.touch-device:root[data-theme="light"] .comments-close:hover::before { background: transparent; }
+  html.touch-device:root[data-theme="light"] .settings-menu button:hover:not([aria-expanded="true"]) {
+    color: inherit;
+    background: transparent;
+    border-color: transparent;
+  }
+  html.touch-device:root[data-theme="light"] .filter-option:hover:not(:has(input:checked)) {
+    color: #74675c;
+  }
+  html.touch-device:root[data-theme="light"] .external-link-preview:hover { background: #f5ede6; }
+  html.touch-device:root[data-theme="light"] a.context-block:hover { background: var(--accent-dark); }
+  html.touch-device:root[data-theme="light"] .channel-strip-nav:hover { color: #8e4318; }
+  html.touch-device:root[data-theme="light"] :is(.scroll-top, .comments-scroll-top):hover {
+    color: #fff0df;
+    background: rgba(174, 82, 28, .88);
+    border-color: rgba(124, 54, 14, .32);
+  }
 }
